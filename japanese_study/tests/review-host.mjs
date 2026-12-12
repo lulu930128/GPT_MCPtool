@@ -49,6 +49,14 @@ const host = createServer(async (req, res) => {
       send({ isError: true, structuredContent: { ok: false, error: { code: 'HUB_UNAVAILABLE', message: 'injected read failure' } } });
       return;
     }
+    if (body.name === 'study_get_language_reference') {
+      if (body.arguments.title === '遅い') await new Promise(resolve => setTimeout(resolve, 800));
+      if (controls.failReference) {
+        controls.failReference = false;
+        send({ isError: true, structuredContent: { ok: false, error: { code: 'HUB_UNAVAILABLE' } } });
+        return;
+      }
+    }
     const result = await client.callTool(body);
     if (controls.loseAttemptReply && body.name === 'study_update_review_workspace' && body.arguments.change.action === 'move') {
       controls.loseAttemptReply = false;

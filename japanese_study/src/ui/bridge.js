@@ -7,7 +7,8 @@
   let hostContext = {};
   let savedState;
   const storageKey = 'jstudy-review-1';
-  const allow = new Set(['study_search_items', 'study_get_item', 'study_read_review_workspace', 'study_update_review_workspace', 'study_set_manual_labels', 'study_record_attempt']);
+  const allow = new Set(['study_search_items', 'study_get_item', 'study_read_review_workspace', 'study_update_review_workspace', 'study_set_manual_labels', 'study_record_attempt',
+    'study_get_practice_blueprint', 'study_preview_question_set', 'study_get_ability_profile', 'study_analyze_reading', 'study_get_language_reference', 'study_list_practice_sessions', 'study_get_practice_session']);
   const emit = (name, data) => (listeners.get(name) || []).forEach(fn => fn(data));
   function updateContext(changes) {
     hostContext = { ...hostContext, ...changes };
@@ -71,7 +72,7 @@
       try {
         if (window.parent === window) throw new Error('請從 ChatGPT 開啟日文複習室。');
         const result = await request('ui/initialize', {
-          appInfo: { name: 'japanese-study-review', version: '1.3.0' },
+          appInfo: { name: 'japanese-study-review', version: '1.4.0' },
           appCapabilities: { availableDisplayModes: ['inline', 'fullscreen'] },
           protocolVersion: '2026-01-26',
         }, 8000);

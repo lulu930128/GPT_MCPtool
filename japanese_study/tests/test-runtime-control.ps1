@@ -26,6 +26,7 @@ try {
   foreach ($directory in @('scripts', 'tests', 'dist\src\ui', '.tmp', '.tunnel-client', '.secrets')) { New-Item -ItemType Directory -Force -Path (Join-Path $testRoot $directory) | Out-Null }
   New-Item -ItemType Directory -Force -Path $hubRoot | Out-Null
   foreach ($name in @('japanese-study-runtime.psm1', 'component-runtime.psm1', 'runtime-control.ps1')) { Copy-Item -LiteralPath (Join-Path $sourceRoot "scripts\$name") -Destination (Join-Path $testRoot "scripts\$name") }
+  [IO.File]::WriteAllText((Join-Path $testRoot 'package.json'), '{"type":"commonjs"}', $utf8)
   [IO.File]::WriteAllText((Join-Path $hubRoot 'pyproject.toml'), '[project]', $utf8)
   [IO.File]::WriteAllText((Join-Path $testRoot '.tunnel-client\test.yaml'), 'test', $utf8)
   [IO.File]::WriteAllText((Join-Path $testRoot '.secrets\test.dpapi'), 'isolated-test-placeholder', $utf8)
@@ -181,8 +182,19 @@ http.createServer((request,response)=>{
   $root = $testRoot
   $powershell = (Get-Command powershell.exe).Source
   $updateContext = $context.PSObject.Copy()
+  $identity = {
+    param($distRoot)
+    Assert-Equal $distRoot (Join-Path $testRoot 'dist') 'preflight reads the installed artifact identity'
+    [pscustomobject]@{
+      version = $updateContext.expectedMcpVersion
+      contractVersion = $updateContext.expectedContractVersion
+      toolCount = $updateContext.expectedToolCount
+    }
+  }
   function Invoke-ComponentUpdateProcess([string]$Executable, [string]$Arguments, [string]$WorkingDirectory, [switch]$Json) {
-    if ($Arguments -cne ('-NoProfile -NonInteractive -File "' + $controller + '" -Action Status') -or
+    $expected = '-NoProfile -NonInteractive -File "' + $controller + '" -Action Status' +
+      ' -ExpectedMcpVersion "' + $updateContext.expectedMcpVersion + '" -ExpectedContractVersion "' + $updateContext.expectedContractVersion + '" -ExpectedToolCount ' + $updateContext.expectedToolCount
+    if ($Arguments -cne $expected -or
         $WorkingDirectory -cne $testRoot -or -not $Json) { throw 'Unexpected updater dispatch in preflight test.' }
     $script:preflightStatus = Get-JapaneseStudyRuntimeStatus -Context $updateContext
     return [pscustomobject]@{ ok = $true; after = $script:preflightStatus }

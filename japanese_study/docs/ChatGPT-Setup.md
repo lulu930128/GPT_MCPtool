@@ -25,7 +25,7 @@ environment-variable reference, never the runtime key.
    report Ready.
 6. Confirm `npm run tunnel:health` or open the local tunnel admin UI.
 7. Confirm `http://127.0.0.1:18790/health` reports
-   `contractVersion=learning-content-v8.1`, `toolCount=35`, and a
+   `version=1.5.0`, `contractVersion=learning-content-v8.3`, `toolCount=44`, and a
    16-character `buildId`.
 8. Only after the chain is stable, run `npm run startup:install`.
 
@@ -37,13 +37,13 @@ environment-variable reference, never the runtime key.
    Study tunnel.
 4. Suggested name: `Japanese Study Hub`.
 5. Suggested description: `Practice and manage my Japanese vocabulary, study plans, mastery labels, and answer history.`
-6. Verify discovery shows exactly 35 tools.
+6. Verify discovery shows 44 tools and that the item creation and revision inputs expose typed `examples` and `acceptedForLearning`.
 7. Test one read call first, then use `study_preview_practice_record` with a
    small completed session. Preview is read-only; save only when the user
    explicitly asks to record the completed practice.
 
-If local `npm run smoke:live` reports 35 tools but ChatGPT still shows an
-older count, rebuild and use `scripts\\Restart-Tray.cmd`, then refresh or
+If local `npm run smoke:live` reports 44 tools but ChatGPT still shows an
+older schema, verify the loaded build identity, then refresh or
 reconnect the ChatGPT connector. Do not rewrite the Hub resolver to work around
 a stale connector schema.
 
@@ -70,3 +70,8 @@ Official references:
 - https://developers.openai.com/api/docs/guides/secure-mcp-tunnels
 - https://developers.openai.com/apps-sdk/deploy/connect-chatgpt
 - https://developers.openai.com/apps-sdk/build/auth
+
+## 網頁版 GPT 建議指示
+先用 study_get_practice_blueprint 規劃，依我的弱點自行出題。出題前、批改後使用 study_preview_question_set 檢查，保留合理替代答案。有爭議時不列入計分與學習證據。依 learner policy 和當次指示決定是否保存，記得在 snapshot 保留 dimension。完成日文聽力後，透過 study_preview_listening_result 核對全部結果，再依授權保存。
+
+本機可用 `node scripts/smoke-coach.mjs` 對既有個人教材做唯讀驗收，不會確認網頁端是否已刷新工具。

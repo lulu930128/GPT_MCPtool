@@ -76,9 +76,9 @@ $McpBuildArtifacts = @(
   (Join-Path $ProjectRoot "dist\src\ui\bridge.js"),
   (Join-Path $ProjectRoot "dist\src\ui\review.js")
 )
-$ExpectedMcpVersion = "1.3.0"
-$ExpectedMcpContractVersion = "learning-content-v8.1"
-$ExpectedMcpToolCount = 37
+$ExpectedMcpVersion = "1.5.0"
+$ExpectedMcpContractVersion = "learning-content-v8.3"
+$ExpectedMcpToolCount = 44
 $HubPyproject = Join-Path $HubRoot "pyproject.toml"
 $McpUrl = "http://${HostName}:${McpPort}/mcp"
 $McpHealthUrl = "http://${HostName}:${McpPort}/health"

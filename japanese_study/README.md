@@ -4,7 +4,7 @@ Private MCP adapter and ChatGPT review App for the authoritative Japanese Study 
 `C:\project\japanese-study-hub`. ChatGPT and Kuro can use the same bounded tool
 contract without reading source files or legacy progress data directly.
 
-目前 application release 為 `1.3.0`；`learning-content-v8.1` 是獨立的 Hub/MCP contract 版本。此版新增 ChatGPT 內的單字／文法庫及自評翻卡；沿用既有 canonical/proposal、practice profile、typed diagnosis 與 SRS 契約。複習內容的唯讀投影為 `review-content-v1`，需搭配支援 `review-workspace-v2` 的 Hub。
+2026-12-12 的 application release 為 `1.5.0`，MCP contract 為 `learning-content-v8.3`。單字／文法新增及修訂工具提供雙語例句、用法、搭配詞、相關詞與學習採用欄位。使用者明確要求寫入時，同一回合可完成預覽和寫入。新版的結構化修訂需搭配支援 `changes.content_patch` 的 Hub。複習內容仍由 Hub 的 `review-content-v1` 投影提供，複習工作區使用 `review-workspace-v2`。
 
 ## Documentation
 
@@ -14,7 +14,10 @@ optional `control-center/update.json` sidecar. `-Action Preview` returns the exa
 -ExpectedSourceDigest <digest>` compiles into an isolated stage, preserves the old
 `dist`, then delegates adoption to the existing `runtime-control.ps1 ReloadRuntime`.
 Acceptance compares the prepared and loaded build/version/contract/tool count and
-the owner's Ready state. The shared mechanical helper lives under
+the owner's Ready state. Preflight checks the installed release. The observer reads
+the four live health fields and asks the owner to verify that exact identity, so
+recovery can compare the running build with the original prior and candidate pins.
+The shared mechanical helper lives under
 `project_reading/scripts`; Hub source, dependencies and domain data are not updated.
 Reuse the same request id after a lost reply. Before any reload dispatch,
 `-Action Recover` can restore the pinned prior artifact and record `UPDATE_NOT_APPLIED`
@@ -37,16 +40,16 @@ rollback artifacts remain under `.local/source-updates/`.
 
 | Tool | Effect |
 | --- | --- |
-| `study_open_review` | Open the library and self-rated flashcards without recording progress |
+| `study_open_review` | Open the library and flashcards, or use `page: "coach"` for 學習桌 |
 | `study_read_review_workspace` | Read the Hub bookmark, deck progress, or a card batch from the App |
 | `study_update_review_workspace` | Save the App bookmark or advance one exact card through Hub |
 | `study_get_summary` | Read item, label, and attempt counts |
 | `study_search_items` | Read bounded vocabulary/grammar/question matches |
 | `study_get_item` | Read one exact stable item id |
 | `study_preview_item_creation` | Preview stable identity and duplicate candidates |
-| `study_create_item` | Create a confirmed vocabulary or grammar item retry-safely |
+| `study_create_item` | Create an explicitly requested vocabulary or grammar item from its fingerprinted preview |
 | `study_preview_item_revision` | Preview editable content/tags before and after |
-| `study_apply_item_revision` | Apply a confirmed revision with audit history |
+| `study_apply_item_revision` | Apply an explicitly requested, fingerprinted revision with audit history |
 | `study_preview_item_lifecycle` | Preview reversible retire/restore state |
 | `study_apply_item_lifecycle` | Apply confirmed retire/restore without deletion |
 | `study_get_quality_inbox` | Read missing, incomplete, proposed, and unresolved work |
@@ -61,6 +64,13 @@ rollback artifacts remain under `.local/source-updates/`.
 | `study_get_plan` | Read a bounded prioritized study list |
 | `study_get_learner_policy` | Read the learner-owned generation and recording policy |
 | `study_set_learner_policy` | Replace that policy only after an explicit user request |
+| `study_get_practice_blueprint` | Plan ready targets, weak skills and ability dimensions |
+| `study_preview_question_set` | Check answer keys, target scope, conflicts and recent repeats |
+| `study_get_ability_profile` | Read active scored questions or per-item evidence by dimension |
+| `study_get_language_reference` | Consult offline grammar, verb and usage candidates |
+| `study_analyze_reading` | Analyze supplied Japanese text locally without persisting it |
+| `study_preview_listening_result` | Validate a complete set of Japanese Trainer answer batches |
+| `study_record_listening_result` | Save one authorized attempt by exact preview fingerprint |
 | `study_get_learning_context` | Read bounded weak/recent context for question generation |
 | `study_get_diagnosis_catalog` | Search bounded canonical diagnosis definitions without taxonomy mutation |
 | `study_set_manual_labels` | Retry-safe upsert of known/unknown/uncertain/suspended labels |
@@ -75,7 +85,7 @@ rollback artifacts remain under `.local/source-updates/`.
 | `study_supersede_practice_session` | Link an immutable corrected session as the current revision |
 | `study_get_practice_session` | Read immutable questions, answers, targets, evidence, and score |
 
-There are 37 tools. There are intentionally no file browser, SQL, delete, reset, bulk import, shell,
+There are 44 tools. There are intentionally no file browser, SQL, delete, reset, bulk import, shell,
 Anki write, general batch resolver, evidence rebuild, catalog admin, or
 legacy-migration MCP tools. Search selectors return candidates only. Target
 repair writes require exact stable item ids from a prior fingerprinted preview.
@@ -184,6 +194,20 @@ Kuro can later register the STDIO entry point without changing this adapter:
 
 Do not add this to Kuro until backend, MCP, and tunnel integration validation
 has passed. The old tracker remains available during the transition.
+
+## 學習桌
+
+在「日文複習室」選「學習桌」，或要求 GPT 開啟日文學習桌。預設規劃 N3 → N2 五項，
+可調整範圍、教材種類、能力和數量。「交給 GPT 練習」先顯示文字，複製後自行貼入對話。
+驗題一次檢查一題，整組檢查仍由 GPT 呼叫工具。精讀和驗題草稿只留在目前頁面。
+介面不會建立聽力成績、核准教材或傳送聊天訊息。
+
+Hub 的 `src/japanese_study_hub/web_assets/coach.js` 和 `coach.css` 是共用畫面的來源。
+修改後在此元件執行 `node scripts/sync-coach-ui.mjs <hub-root> --sync`，用 `--check` 比對。
+建置使用元件內的副本，不需連線到 Hub 或讀取其他 repo。
+執行 `npm test` 後，用含 Hub 相依套件、Playwright 與 Chromium 的環境執行
+`python tests/review-browser.py --hub-root <hub-root> --output <temp-dir> --coach`。
+測試會啟動臨時 Hub 和模擬 Host。移除 `--coach` 可驗證教材庫與翻卡流程。
 
 ## ChatGPT connection
 

@@ -1,9 +1,10 @@
 <!doctype html>
 <html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>日文複習室</title><!--STUDY_CSS--></head><body><div id="jstudy-app" aria-label="日文複習室">
  <header class="js-head"><div class="js-brand">日文複習室</div>
- <nav class="js-nav" aria-label="學習頁面"><button type="button" class="cursor-interaction" data-page="library" aria-pressed="true">單字／文法庫</button><button type="button" class="cursor-interaction" data-page="cards" aria-pressed="false">單字卡複習</button></nav>
+ <nav class="js-nav" aria-label="學習頁面"><button type="button" class="cursor-interaction" data-page="library" aria-pressed="true">單字／文法庫</button><button type="button" class="cursor-interaction" data-page="cards" aria-pressed="false">單字卡複習</button><button type="button" class="cursor-interaction" data-page="coach" aria-pressed="false">學習桌</button></nav>
  <div class="js-head-actions"><button id="js-expand" type="button" hidden>展開</button><button id="js-use-list" type="button" class="js-primary cursor-interaction" title="帶入目前等級與熟悉度，前往翻卡設定">隨機翻卡</button></div></header>
  <main class="js-main">
+  <section id="study-coach" aria-label="學習桌" hidden></section>
   <section id="js-library" aria-label="單字與文法庫">
    <div class="js-toolbar">
     <div class="js-switch" aria-label="教材類型"><button type="button" class="cursor-interaction" data-kind="vocab" aria-pressed="true">單字</button><button type="button" class="cursor-interaction" data-kind="grammar" aria-pressed="false">文法</button></div>

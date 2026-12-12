@@ -17,7 +17,10 @@
 #jstudy-app #js-expand { border:0; color:var(--js-muted); }
 #jstudy-app .js-brand { font-weight:600; font-size:16px; }
 #jstudy-app .js-muted { color:var(--js-muted); font-size:12px; }
-#jstudy-app .js-nav { display:flex; gap:16px; }
+#jstudy-app .js-nav { display:flex; flex-wrap:wrap; gap:0 16px; }
+#jstudy-app .js-head { flex-wrap:wrap; row-gap:0; }
+#jstudy-app #study-coach { max-height:clamp(480px,80dvh,900px); overflow:auto; padding:4px; }
+#jstudy-app.js-expanded #study-coach { max-height:calc(100dvh - 135px); }
 #jstudy-app .js-nav button { border:0; border-radius:0; padding:11px 0; background:transparent; border-bottom:2px solid transparent; }
 #jstudy-app .js-nav button[aria-pressed=true] { border-bottom-color:var(--js-ink); font-weight:650; }
 #jstudy-app .js-main { padding:12px 18px 14px; }

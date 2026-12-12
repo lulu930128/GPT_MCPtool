@@ -54,7 +54,15 @@ export interface SearchItemsInput {
   manualLabel?: "known" | "unknown" | "uncertain" | "suspended" | "unmarked" | "needs_review";
 }
 
-export interface ItemDraftInput {
+export interface ItemAuthoringContentInput {
+  examples?: Array<{ ja: string; zhTw: string }>;
+  usageNote?: string;
+  collocations?: string[];
+  relatedWords?: string[];
+  acceptedForLearning?: boolean;
+}
+
+export interface ItemDraftInput extends ItemAuthoringContentInput {
   kind: "vocab" | "grammar";
   title: string;
   reading?: string;
@@ -76,7 +84,7 @@ export interface CreateItemInput {
   actor?: string;
 }
 
-export interface ItemRevisionChangesInput {
+export interface ItemRevisionChangesInput extends ItemAuthoringContentInput {
   meaningTc?: string;
   content?: Record<string, unknown>;
   tags?: string[];
@@ -590,6 +598,11 @@ export class JapaneseStudyHubClient {
     });
   }
 
+  coach(action: "blueprint" | "questions/preview" | "abilities" | "reading" | "reference" |
+    "listening/preview" | "listening/record", input: unknown): Promise<unknown> {
+    return this.request(`/api/v1/coach/${action}`, { method: "POST", body: JSON.stringify(input) });
+  }
+
   learningContext(input: LearningContextInput): Promise<unknown> {
     const query = new URLSearchParams();
     if (input.practiceType) query.set("practice_type", input.practiceType);
@@ -883,7 +896,7 @@ function toHubItemDraft(input: ItemDraftInput): Record<string, unknown> {
     jlpt_level: input.jlptLevel ?? "",
     part_of_speech: input.partOfSpeech ?? "",
     sense_key: input.senseKey,
-    content: input.content ?? {},
+    content: { ...input.content, ...toHubAuthoringContent(input) },
     tags: input.tags ?? [],
     provenance: input.provenance ?? "manual",
     add_to_inbox: input.addToInbox ?? true,
@@ -893,10 +906,29 @@ function toHubItemDraft(input: ItemDraftInput): Record<string, unknown> {
 
 function toHubRevisionChanges(input: ItemRevisionChangesInput): Record<string, unknown> {
   const output: Record<string, unknown> = {};
+  const contentPatch = toHubAuthoringContent(input);
+  if (Object.keys(contentPatch).length > 0) {
+    if (input.content !== undefined) {
+      throw new TypeError("Use either a full content replacement or structured content changes.");
+    }
+    output.content_patch = contentPatch;
+  }
   if (input.meaningTc !== undefined) output.meaning_tc = input.meaningTc;
   if (input.content !== undefined) output.content = input.content;
   if (input.tags !== undefined) output.tags = input.tags;
   return output;
+}
+
+function toHubAuthoringContent(input: ItemAuthoringContentInput): Record<string, unknown> {
+  const content: Record<string, unknown> = {};
+  if (input.examples !== undefined) {
+    content.examples = input.examples.map(({ ja, zhTw }) => ({ ja, zh_tw: zhTw }));
+  }
+  if (input.usageNote !== undefined) content.usage_note = input.usageNote;
+  if (input.collocations !== undefined) content.collocations = input.collocations;
+  if (input.relatedWords !== undefined) content.related_words = input.relatedWords;
+  if (input.acceptedForLearning !== undefined) content.accepted_for_learning = input.acceptedForLearning;
+  return content;
 }
 
 function toHubPracticeTarget(target: PracticeTargetInput): Record<string, unknown> {

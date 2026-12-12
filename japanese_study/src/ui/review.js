@@ -4,7 +4,11 @@
   const root = document.getElementById('jstudy-app');
   const bridge = window.StudyBridge;
   const labels = { unmarked: '未標記', unknown: '不熟', uncertain: '不確定', known: '熟悉', suspended: '暫停複習' };
-  const blockers = { missing_meaning: '缺少中文意思', content_review_pending: '內容待確認', suspended: '已暫停複習', retired: '已停用' };
+  const blockers = {
+    missing_meaning: '缺少中文意思', missing_reading: '缺少讀音', missing_example: '缺少日文例句',
+    missing_example_translation: '缺少繁中例句翻譯', content_review_pending: '內容待確認',
+    suspended: '已暫停複習', retired: '已停用',
+  };
   const pageSize = 50;
   const state = { kind: 'vocab', page: 'library', rows: [], total: 0, offset: 0, generation: 0,
     loading: false, ready: false, busy: false, pending: null, deck: null, decks: new Map(),
@@ -345,11 +349,21 @@
     $('label-filter').value = bookmark.manual_label || 'all';
     return loadRows(bookmark.offset, bookmark, { notice: '已接續上次閱讀。', preloaded });
   }
+  const desk = document.getElementById('study-coach');
+  const deskTools = {
+    blueprint: 'study_get_practice_blueprint', 'questions/preview': 'study_preview_question_set',
+    abilities: 'study_get_ability_profile', reading: 'study_analyze_reading', reference: 'study_get_language_reference',
+    sessions: 'study_list_practice_sessions', session: 'study_get_practice_session',
+  };
+  let coach;
   function page(name) {
     if (state.page === name) return;
-    if (state.page === 'library') flushBookmark();
-    else endRound();
+    // Entering the read-only desk must not save an automatically selected library row.
+    if (state.page === 'library' && name !== 'coach') flushBookmark();
+    else if (state.page === 'cards') endRound();
     state.page = name;
+    desk.hidden = name !== 'coach';
+    if (!desk.hidden) coach ??= window.createStudyCoach(desk, (action, args) => bridge.call(deskTools[action], args));
     show('library', name === 'library'); show('cards', name === 'cards');
     show('use-list', name === 'library');
     root.querySelectorAll('[data-page]').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.page === name)));
@@ -357,7 +371,7 @@
       $('cards').append($('operation'));
       text('review-status', '');
       updateDeckSetup();
-    } else {
+    } else if (name === 'library') {
       $('scroll').after($('operation'));
       scheduleDetails();
     }
@@ -839,9 +853,14 @@
     else root.style.removeProperty('--js-panel-height');
     show('expand', context.availableDisplayModes?.includes('fullscreen') && context.displayMode !== 'fullscreen');
   });
-  let requestedKind;
+  let requestedKind, requestedPage;
   bridge.on('toolresult', result => {
     const data = result?.structuredContent;
+    if (data?.page === 'coach') {
+      requestedPage = 'coach';
+      if (state.ready && !state.busy && !state.pending) page('coach');
+      return;
+    }
     if (!data?.kind_explicit || !['vocab', 'grammar'].includes(data.kind)) return;
     requestedKind = data.kind;
     if (state.ready && !state.busy && !state.pending && state.kind !== requestedKind)
@@ -891,7 +910,9 @@
       state.ready = true;
       if (bookmark && (!requestedKind || requestedKind === bookmark.kind)) await restoreBookmark(bookmark, preloaded);
       else await loadRows(0, null, { preloaded });
-      if (saved?.page === 'cards' || ['start', 'move', 'attempt'].includes(state.pending?.type)) page('cards');
+      if (['start', 'move', 'attempt'].includes(state.pending?.type)) page('cards');
+      else if (!state.pending && (requestedPage === 'coach' || (!requestedKind && saved?.page === 'coach'))) page('coach');
+      else if (saved?.page === 'cards') page('cards');
       if (state.pending) operation('有一筆儲存結果尚未確認。', '重新讀取結果');
       updateDeckSetup();
     } catch (error) {

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -15,6 +16,13 @@ const expectedToolNames = [
   "study_get_due_reviews",
   "study_get_diagnosis_catalog",
   "study_get_item",
+  "study_get_practice_blueprint",
+  "study_preview_question_set",
+  "study_get_ability_profile",
+  "study_analyze_reading",
+  "study_get_language_reference",
+  "study_preview_listening_result",
+  "study_record_listening_result",
   "study_get_learner_policy",
   "study_get_learning_context",
   "study_get_plan",
@@ -45,7 +53,7 @@ const expectedToolNames = [
   "study_supersede_practice_session",
 ].sort();
 
-test("published MCP contract exposes the complete learning-content v8.1 surface", async () => {
+test("published MCP contract exposes the complete learning-content v8.3 surface", async () => {
   const handle = await startJapaneseStudyHttpServer({
     hubBaseUrl: "http://127.0.0.1:1",
     hubTimeoutMs: 2_000,
@@ -60,9 +68,9 @@ test("published MCP contract exposes the complete learning-content v8.1 surface"
     assert.equal(healthResponse.status, 200);
     const health = (await healthResponse.json()) as Record<string, unknown>;
     assert.equal(health.service, "japanese-study-mcp");
-    assert.equal(health.version, "1.3.0");
-    assert.equal(health.contractVersion, "learning-content-v8.1");
-    assert.equal(health.toolCount, 37);
+    assert.equal(health.version, "1.5.0");
+    assert.equal(health.contractVersion, "learning-content-v8.3");
+    assert.equal(health.toolCount, 44);
     assert.match(String(health.buildId), /^[0-9a-f]{16}$/);
 
     await client.connect(transport);
@@ -71,9 +79,45 @@ test("published MCP contract exposes the complete learning-content v8.1 surface"
       response.tools.map((tool) => tool.name).sort(),
       expectedToolNames,
     );
+    const authoringTools = [
+      ["study_preview_item_creation", "draft"],
+      ["study_create_item", "draft"],
+      ["study_preview_item_revision", "changes"],
+      ["study_apply_item_revision", "changes"],
+    ];
+    for (const [name, inputKey] of authoringTools) {
+      const tool = response.tools.find((entry) => entry.name === name)!;
+      const { properties } = tool.inputSchema.properties?.[inputKey] as Record<string, any>;
+      assert.equal(properties.examples.type, "array", name);
+      assert.equal(properties.examples.maxItems, undefined, name);
+      assert.deepEqual(properties.examples.items.required, ["ja", "zhTw"], name);
+      assert.equal(properties.examples.items.properties.ja.type, "string", name);
+      assert.equal(properties.examples.items.properties.zhTw.type, "string", name);
+      assert.equal(properties.usageNote.type, "string", name);
+      assert.equal(properties.collocations.items.type, "string", name);
+      assert.equal(properties.collocations.maxItems, undefined, name);
+      assert.equal(properties.relatedWords.items.type, "string", name);
+      assert.equal(properties.relatedWords.maxItems, undefined, name);
+      assert.match(properties.examples.description, /EXAMPLE_TRANSLATION_CONFLICT/, name);
+      assert.equal(properties.acceptedForLearning.type, "boolean", name);
+      assert.ok(properties.content, name);
+      assert.match(tool.description ?? "", /preview-only/i, name);
+      if (tool.annotations?.idempotentHint) {
+        for (const field of ["expectedFingerprint", "operationId"]) {
+          assert.ok(tool.inputSchema.required?.includes(field), name);
+        }
+      }
+    }
     const openReview = response.tools.find(tool => tool.name === "study_open_review")!;
     assert.equal((openReview._meta?.ui as Record<string, unknown>).resourceUri, "ui://japanese-study/review-v1.html");
     assert.equal(openReview.annotations?.readOnlyHint, true);
+    for (const name of ["study_get_practice_blueprint","study_preview_question_set","study_get_ability_profile","study_analyze_reading","study_get_language_reference","study_list_practice_sessions","study_get_practice_session"]) {
+      const tool = response.tools.find(entry => entry.name === name)!;
+      assert.deepEqual((tool._meta?.ui as Record<string, unknown>).visibility, ["model", "app"]);
+      assert.equal(tool.annotations?.readOnlyHint, true);
+    }
+    assert.equal(response.tools.find(tool => tool.name === "study_record_listening_result")?._meta?.["openai/widgetAccessible"], undefined);
+    assert.ok(openReview.inputSchema.properties?.page);
     for (const name of ["study_search_items", "study_get_item", "study_get_due_reviews", "study_set_manual_labels", "study_record_attempt"]) {
       const meta = response.tools.find(tool => tool.name === name)!._meta!;
       assert.deepEqual((meta.ui as Record<string, unknown>).visibility, ["model", "app"]);
@@ -321,6 +365,228 @@ test("learning-workbench projections satisfy their published output schemas", as
     await new Promise<void>((resolve, reject) =>
       hubServer.close((error) => (error ? reject(error) : resolve())),
     );
+  }
+});
+
+test("same-turn authoring uses canonical Hub payloads, read-only previews, and exact retries", async () => {
+  const itemId = "vocab:test/authoring";
+  const createPreviewPath = "/api/v1/items/creation/preview";
+  const createPath = "/api/v1/items";
+  const revisionPath = `/api/v1/items/${encodeURIComponent(itemId)}/revision`;
+  const requests: Array<{ path: string; body: Record<string, any> }> = [];
+  const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const operations = new Map<string, { bodyHash: string; receipt: Record<string, unknown> }>();
+  type HubExample = { ja: string; zh_tw: string };
+  let content: Record<string, unknown> | undefined;
+  let revision = 0;
+
+  const hubServer = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const path = req.url ?? "";
+    requests.push({ path, body });
+    const send = (value: object, status = 200) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(value));
+    };
+    const conflict = (code: string) => send({
+      error: { code, message: code, retryable: false, details: { item_id: itemId } },
+    }, 409);
+
+    const creating = path === createPreviewPath || path === createPath;
+    const expected = creating
+      ? fingerprint({ draft: body.draft, exists: content !== undefined })
+      : fingerprint({ changes: body.changes, reason: body.reason, revision });
+    if (path === createPreviewPath) {
+      return send({ ok: true, can_create: !content, exact_duplicate_item_id: content ? itemId : null, fingerprint: expected });
+    }
+    const previewingRevision = path === `${revisionPath}/preview`;
+    if (!previewingRevision && path !== createPath && path !== `${revisionPath}/apply`) return send({}, 404);
+
+    const bodyHash = fingerprint(body);
+    const previous = operations.get(body.operation_id);
+    if (previous) {
+      if (previous.bodyHash !== bodyHash) return conflict("IDEMPOTENCY_CONFLICT");
+      return send({ ...previous.receipt, duplicate: true });
+    }
+    if (!previewingRevision && body.expected_fingerprint !== expected) return conflict("STALE_ITEM_PREVIEW");
+    if (creating && content) return conflict("ITEM_ALREADY_EXISTS");
+
+    let nextContent = body.draft?.content;
+    if (!creating) {
+      const { examples: additions, ...fields } = body.changes.content_patch ?? {};
+      const examples = new Map((content?.examples as HubExample[] ?? []).map((example) => [example.ja, example]));
+      for (const example of additions ?? []) {
+        const existing = examples.get(example.ja);
+        if (existing?.zh_tw && existing.zh_tw !== example.zh_tw) {
+          return send({ error: {
+            code: "EXAMPLE_TRANSLATION_CONFLICT", message: "Different existing translation.",
+            retryable: false, details: { ja: example.ja },
+          } }, 422);
+        }
+        examples.set(example.ja, existing?.zh_tw ? existing : example);
+      }
+      nextContent = { ...content, ...fields, examples: [...examples.values()] };
+    }
+    if (previewingRevision) {
+      return send({
+        ok: true, item_id: itemId, expected_revision: revision, fingerprint: expected,
+        before: { content }, after: { content: nextContent },
+      });
+    }
+
+    content = nextContent;
+    const receipt = {
+      ok: true, operation_id: body.operation_id, item_id: itemId, revision_number: ++revision,
+      ...(creating ? { created: true } : { updated: true }), duplicate: false, item: { content },
+    };
+    operations.set(body.operation_id, { bodyHash, receipt });
+    if (creating) return res.destroy(); // Commit succeeds but the original reply is lost.
+    send(receipt);
+  });
+  await new Promise<void>((resolve) => hubServer.listen(0, "127.0.0.1", resolve));
+  const hubAddress = hubServer.address();
+  assert.ok(hubAddress && typeof hubAddress === "object");
+  const handle = await startJapaneseStudyHttpServer({
+    hubBaseUrl: `http://127.0.0.1:${hubAddress.port}`, hubTimeoutMs: 2_000, host: "127.0.0.1", port: 0,
+  });
+  const client = new Client({ name: "authoring-contract-test", version: "1.0.0" });
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const result = await client.callTool({ name, arguments: args });
+    return { isError: result.isError, structuredContent: result.structuredContent as Record<string, unknown> | undefined };
+  };
+
+  try {
+    await client.connect(new StreamableHTTPClientTransport(new URL(handle.url)));
+    const draft = {
+      kind: "vocab", title: "見落とす", reading: "みおとす", meaningTc: "漏看", provenance: "chatgpt_proposed",
+      examples: [
+        { ja: " 小さな誤りを見落とした。 ", zhTw: " 我漏看了一個小錯誤。 " },
+        { ja: "注意書きを見落とした。", zhTw: "我漏看了注意事項。" },
+      ],
+      usageNote: " 常用來描述沒注意到細節。 ", collocations: [" 誤りを見落とす "], relatedWords: ["見逃す"],
+      acceptedForLearning: true, content: { local_extension: "preserve", exampleSentence: "一行目を見落とした。" },
+    };
+    const invalidDrafts = [undefined, [], [{ ja: "例文。" }], [{ ja: " ", zhTw: "例句。" }], [{ ja: "例文。", zhTw: " " }]];
+    for (const examples of invalidDrafts) {
+      assert.equal((await call("study_preview_item_creation", { draft: { ...draft, examples } })).isError, true);
+    }
+    assert.equal((await call("study_create_item", {
+      draft: { ...draft, examples: [] }, operationId: "bad-create", expectedFingerprint: "a".repeat(64),
+    })).isError, true);
+    assert.equal(requests.length, 0);
+
+    const preview = await call("study_preview_item_creation", { draft });
+    assert.equal(preview.structuredContent?.can_create, true);
+    assert.deepEqual(requests.map(({ path }) => path), [createPreviewPath]);
+    assert.equal(revision, 0);
+    const createArgs = { draft, operationId: "create-authoring-001", expectedFingerprint: preview.structuredContent?.fingerprint };
+    const lost = await call("study_create_item", createArgs);
+    assert.equal(lost.isError, true);
+    assert.equal(revision, 1);
+    const replay = await call("study_create_item", createArgs);
+    assert.equal(replay.structuredContent?.duplicate, true);
+    assert.equal(replay.structuredContent?.item_id, itemId);
+    assert.equal(revision, 1);
+    assert.deepEqual(requests[1].body, requests[2].body);
+    assert.deepEqual(requests[0].body.draft, requests[1].body.draft);
+    assert.equal(requests[1].body.draft.provenance, "chatgpt_proposed");
+    assert.deepEqual(content, {
+      examples: [
+        { ja: "小さな誤りを見落とした。", zh_tw: "我漏看了一個小錯誤。" },
+        { ja: "注意書きを見落とした。", zh_tw: "我漏看了注意事項。" },
+      ],
+      usage_note: "常用來描述沒注意到細節。", collocations: ["誤りを見落とす"], related_words: ["見逃す"],
+      accepted_for_learning: true, local_extension: "preserve", exampleSentence: "一行目を見落とした。",
+    });
+
+    const proposal = await call("study_preview_item_creation", { draft: { ...draft, acceptedForLearning: false } });
+    assert.equal(requests.at(-1)?.body.draft.content.accepted_for_learning, false);
+    assert.equal(proposal.structuredContent?.can_create, false);
+    assert.equal(proposal.structuredContent?.exact_duplicate_item_id, itemId);
+    assert.equal(revision, 1); // Preview does not create or silently revise the duplicate.
+    const blocked = await call("study_create_item", {
+      draft: { ...draft, acceptedForLearning: false }, operationId: "create-blocked-001",
+      expectedFingerprint: proposal.structuredContent?.fingerprint,
+    });
+    assert.equal((blocked.structuredContent?.error as { code: string })?.code, "ITEM_ALREADY_EXISTS");
+    assert.equal(revision, 1);
+
+    const largePreview = await call("study_preview_item_creation", { draft: {
+      ...draft,
+      examples: Array.from({ length: 21 }, (_, i) => ({ ja: `例文${i}。`, zhTw: `例句${i}。` })),
+      collocations: Array.from({ length: 31 }, (_, i) => `搭配${i}`),
+      relatedWords: Array.from({ length: 31 }, (_, i) => `関連語${i}`),
+    } });
+    assert.notEqual(largePreview.isError, true);
+    assert.equal(requests.at(-1)?.body.draft.content.examples.length, 21);
+    assert.equal(requests.at(-1)?.body.draft.content.collocations.length, 31);
+    assert.equal(requests.at(-1)?.body.draft.content.related_words.length, 31);
+
+    const patch = {
+      examples: [draft.examples[0], { ja: "一行目を見落とした。", zhTw: "我漏看了第一行。" }],
+      usageNote: " 補充使用時機。 ", collocations: [], relatedWords: ["見過ごす"], acceptedForLearning: true,
+    };
+    const revisionArgs = { itemId, changes: patch, reason: "補充用法" };
+    const beforeInvalid = requests.length;
+    assert.equal((await call("study_preview_item_revision", {
+      ...revisionArgs, changes: { content: {}, ...patch },
+    })).isError, true);
+    assert.equal((await call("study_apply_item_revision", {
+      ...revisionArgs, changes: { examples: [{ ja: "例文。" }] }, operationId: "bad-revision", expectedFingerprint: "b".repeat(64),
+    })).isError, true);
+    assert.equal(requests.length, beforeInvalid);
+
+    const translationConflict = await call("study_preview_item_revision", {
+      ...revisionArgs, changes: { examples: [{ ...draft.examples[0], zhTw: "另一個譯文。" }] },
+    });
+    assert.equal(translationConflict.isError, true);
+    assert.deepEqual(translationConflict.structuredContent?.error, {
+      code: "EXAMPLE_TRANSLATION_CONFLICT", message: "Different existing translation.",
+      status: 422, retryable: false, details: { ja: "小さな誤りを見落とした。" },
+    });
+    assert.equal(revision, 1);
+
+    const revisionPreview = await call("study_preview_item_revision", revisionArgs);
+    const previewBody = requests.at(-1)?.body;
+    assert.equal(revision, 1);
+    assert.deepEqual(previewBody, {
+      changes: { content_patch: {
+        examples: [
+          { ja: "小さな誤りを見落とした。", zh_tw: "我漏看了一個小錯誤。" },
+          { ja: "一行目を見落とした。", zh_tw: "我漏看了第一行。" },
+        ],
+        usage_note: "補充使用時機。", collocations: [], related_words: ["見過ごす"], accepted_for_learning: true,
+      } },
+      reason: "補充用法",
+    });
+    const applyArgs = {
+      ...revisionArgs, operationId: "revise-authoring-001", expectedFingerprint: revisionPreview.structuredContent?.fingerprint,
+    };
+    const applied = await call("study_apply_item_revision", applyArgs);
+    assert.equal(applied.structuredContent?.updated, true);
+    assert.deepEqual(applied.structuredContent?.item, { content: {
+      local_extension: "preserve", exampleSentence: "一行目を見落とした。",
+      ...previewBody?.changes.content_patch,
+      examples: [
+        { ja: "小さな誤りを見落とした。", zh_tw: "我漏看了一個小錯誤。" },
+        { ja: "注意書きを見落とした。", zh_tw: "我漏看了注意事項。" },
+        { ja: "一行目を見落とした。", zh_tw: "我漏看了第一行。" },
+      ],
+    } });
+    assert.deepEqual(requests.at(-1)?.body.changes, previewBody?.changes);
+    assert.equal((await call("study_apply_item_revision", applyArgs)).structuredContent?.duplicate, true);
+    assert.deepEqual(requests.at(-1)?.body, requests.at(-2)?.body);
+    const changedRetry = await call("study_apply_item_revision", { ...applyArgs, reason: "其他理由" });
+    assert.equal((changedRetry.structuredContent?.error as { code: string })?.code, "IDEMPOTENCY_CONFLICT");
+    const stale = await call("study_apply_item_revision", { ...applyArgs, operationId: "revise-authoring-002" });
+    assert.equal((stale.structuredContent?.error as { code: string })?.code, "STALE_ITEM_PREVIEW");
+    assert.equal(revision, 2);
+  } finally {
+    await client.close().catch(() => undefined);
+    await handle.close();
+    await new Promise<void>((resolve, reject) => hubServer.close((error) => (error ? reject(error) : resolve())));
   }
 });
 

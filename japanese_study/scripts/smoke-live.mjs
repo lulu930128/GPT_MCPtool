@@ -18,6 +18,13 @@ const expectedTools = [
   "study_get_due_reviews",
   "study_get_diagnosis_catalog",
   "study_get_item",
+  "study_get_practice_blueprint",
+  "study_preview_question_set",
+  "study_get_ability_profile",
+  "study_analyze_reading",
+  "study_get_language_reference",
+  "study_preview_listening_result",
+  "study_record_listening_result",
   "study_get_learner_policy",
   "study_get_learning_context",
   "study_get_plan",
@@ -131,7 +138,7 @@ try {
   });
   assert.ok(
     (defaultContext.structuredContent?.recommended_targets ?? []).every((target) =>
-      ["N4", "N3"].includes(target.jlpt_level),
+      ["N4", "N3", "N4-5"].includes(target.jlpt_level),
     ),
   );
 

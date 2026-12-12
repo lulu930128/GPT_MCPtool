@@ -176,6 +176,7 @@ test("item creation and revision preserve preview fingerprints and map bounded f
       partOfSpeech: "動詞",
       tags: ["易混淆"],
       provenance: "chatgpt_proposed" as const,
+      content: { exampleSentence: "見落とした。", exampleMeaningTc: "漏看了。", extra: { value: true } },
     };
     await client.previewItemCreation(draft);
     await client.createItem({
@@ -187,20 +188,28 @@ test("item creation and revision preserve preview fingerprints and map bounded f
       itemId: "vocab:test/id",
       operationId: "revise-item-001",
       expectedFingerprint: "b".repeat(64),
-      changes: { meaningTc: "沒有注意到", tags: ["動詞"] },
+      changes: { meaningTc: "沒有注意到", tags: ["動詞"], content: draft.content },
       reason: "補充語義",
     });
 
     assert.equal(requests[0].url, "/api/v1/items/creation/preview");
     assert.deepEqual((requests[0].body.draft as Record<string, unknown>).tags, ["易混淆"]);
     assert.equal((requests[1].body.draft as Record<string, unknown>).meaning_tc, "漏看");
+    assert.deepEqual(requests[0].body.draft, requests[1].body.draft);
+    assert.deepEqual((requests[1].body.draft as Record<string, unknown>).content, draft.content);
     assert.equal(requests[1].body.operation_id, "create-item-001");
     assert.equal(requests[1].body.actor, "chatgpt_mcp");
     assert.equal(requests[2].url, "/api/v1/items/vocab%3Atest%2Fid/revision/apply");
     assert.deepEqual(requests[2].body.changes, {
       meaning_tc: "沒有注意到",
       tags: ["動詞"],
+      content: draft.content,
     });
+    assert.equal(requests[2].body.expected_fingerprint, "b".repeat(64));
+    assert.throws(() => client.previewItemRevision({
+      itemId: "vocab:test/id", changes: { content: {}, acceptedForLearning: false }, reason: "衝突欄位",
+    }), /full content replacement/);
+    assert.equal(requests.length, 3);
   } finally {
     await new Promise<void>((resolve, reject) =>
       server.close((error) => (error ? reject(error) : resolve())),

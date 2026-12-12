@@ -31,9 +31,9 @@ import {
 import type { JapaneseStudyMcpConfig } from "./config.js";
 import { loadReviewUi, REVIEW_MIME_TYPE, REVIEW_RESOURCE_URI } from "./review-ui.js";
 
-export const JAPANESE_STUDY_MCP_VERSION = "1.3.0";
-export const JAPANESE_STUDY_CONTRACT_VERSION = "learning-content-v8.1";
-export const JAPANESE_STUDY_TOOL_COUNT = 37;
+export const JAPANESE_STUDY_MCP_VERSION = "1.5.0";
+export const JAPANESE_STUDY_CONTRACT_VERSION = "learning-content-v8.3";
+export const JAPANESE_STUDY_TOOL_COUNT = 44;
 
 const appAccessible = { ui: { visibility: ["model", "app"] }, "openai/widgetAccessible": true };
 
@@ -70,6 +70,21 @@ const practiceTargetAssessmentSchema = z
     grading: z.record(z.unknown()).optional(),
   })
   .strict();
+const itemAuthoringContentFields = {
+  examples: z.array(z.object({
+    ja: z.string().trim().min(1).max(2000).describe("A complete Japanese example sentence."),
+    zhTw: z.string().trim().min(1).max(2000).describe("Traditional Chinese translation of the same sentence."),
+  }).strict()).optional()
+    .describe("Bilingual example sentences. Include at least one for ordinary additions. In a partial revision, supply only sentences to add or missing translations to fill. Hub deduplicates by normalized Japanese sentence and reports EXAMPLE_TRANSLATION_CONFLICT for a different existing translation."),
+  usageNote: z.string().trim().optional()
+    .describe("A usage note in Traditional Chinese, including restrictions or nuances when relevant."),
+  collocations: z.array(z.string().trim().min(1)).optional()
+    .describe("Common Japanese collocations. A partial revision replaces this list if supplied. Include entries to keep and omit the field if unchanged."),
+  relatedWords: z.array(z.string().trim().min(1)).optional()
+    .describe("Related Japanese words or expressions. A partial revision replaces this list if supplied. Include entries to keep and omit the field if unchanged."),
+  acceptedForLearning: z.boolean().optional()
+    .describe("Set true for ordinary explicit additions to learning, false for proposal-only content. Learning acceptance is independent of provenance and human proofreading. In a revision, omit unless the requested edit changes learning acceptance."),
+};
 const itemDraftSchema = z
   .object({
     kind: z.enum(["vocab", "grammar"]),
@@ -79,14 +94,24 @@ const itemDraftSchema = z
     jlptLevel: z.string().max(20).optional(),
     partOfSpeech: z.string().max(100).optional(),
     senseKey: z.string().min(1).max(100).optional(),
-    content: z.record(z.unknown()).optional(),
+    content: z.record(z.unknown()).optional()
+      .describe("Legacy or additional content. Prefer the typed authoring fields for new content. Supplied typed fields take precedence."),
+    ...itemAuthoringContentFields,
     tags: z.array(z.string().min(1).max(50)).max(30).optional(),
-    provenance: z.enum(["manual", "chatgpt_proposed", "external_proposed"]).optional(),
+    provenance: z.enum(["manual", "chatgpt_proposed", "external_proposed"]).optional()
+      .describe("Actual origin. Use chatgpt_proposed for AI-authored material even when acceptedForLearning is true. Use manual only for human-authored material."),
     addToInbox: z.boolean().optional(),
     createNewSense: z.boolean().optional(),
   })
   .strict()
   .superRefine((value, context) => {
+    if (value.acceptedForLearning === true && !value.examples?.length) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["examples"],
+        message: "New items accepted for learning require a Japanese example and its Traditional Chinese translation.",
+      });
+    }
     if (value.kind === "grammar" && !value.senseKey) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
@@ -98,11 +123,29 @@ const itemDraftSchema = z
 const itemRevisionChangesSchema = z
   .object({
     meaningTc: z.string().max(2000).optional(),
-    content: z.record(z.unknown()).optional(),
+    content: z.record(z.unknown()).optional()
+      .describe("Legacy full replacement of content. Use structured authoring fields for partial changes. Do not combine the two."),
+    ...itemAuthoringContentFields,
     tags: z.array(z.string().min(1).max(50)).max(30).optional(),
   })
   .strict()
-  .refine((value) => Object.keys(value).length > 0, "At least one revision field is required.");
+  .superRefine((value, context) => {
+    const { meaningTc, content, tags, ...patch } = value;
+    const hasPatch = Object.values(patch).some((field) => field !== undefined);
+    if (content !== undefined && hasPatch) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["content"],
+        message: "Use either a full content replacement or structured content changes.",
+      });
+    }
+    if (meaningTc === undefined && content === undefined && tags === undefined && !hasPatch) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "At least one revision field is required.",
+      });
+    }
+  });
 const questionTypeSchema = z.enum(["recall", "reading", "meaning", "cloze"]);
 const offsetDateTimeSchema = z
   .string()
@@ -221,7 +264,7 @@ const practiceQuestionSchema = z
     questionKey: z.string().min(1).max(100),
     position: z.number().int().min(1).max(1000),
     questionItemId: z.string().min(1).max(128).optional(),
-    snapshot: z.record(z.unknown()),
+    snapshot: z.record(z.unknown()).describe("Preserve prompt, dimension from blueprint, acceptedAnswers, rubric, requiredForm and partialCredit. Use response.grading.confidence (high/medium/low/disputed); low/disputed requires unscored or void and no planning."),
     validity: questionValiditySchema.optional(),
     voidReason: z.string().max(200).optional(),
     maxPoints: z.number().min(0).max(1000).optional(),
@@ -357,7 +400,7 @@ export function createJapaneseStudyMcpServer(config: JapaneseStudyMcpConfig): Mc
     { name: "japanese-study-mcp", version: JAPANESE_STUDY_MCP_VERSION },
     {
       instructions:
-        "Private Japanese study tools backed by Japanese Study Hub. Preview item creation, revision, lifecycle, question candidates, and target resolution before writes. Reuse operation ids only for exact retries. Stable identity fields cannot be revised: create a corrected item and retire the old one instead. Proposed content remains visible in the quality inbox until reviewed. This server has no delete, reset, file, SQL, shell, unrestricted import, Anki-write, or legacy-migration tools.",
+        "Private Japanese study tools backed by Japanese Study Hub. For personalized practice start with study_get_practice_blueprint, check drafts and grades with study_preview_question_set. Preserve snapshot.dimension and grading.confidence. For completed Japanese listening use only the listening preview and record tools. An explicit request to add or revise an item authorizes the corresponding preview and write in the same turn. For preview-only requests or instructions not to write, stop after the read. An exact duplicate blocks creation. Revise it only on an explicit request to supplement or revise that exact item. Reuse operation ids only for exact retries. Preview lifecycle, question candidates, and target resolution under their existing rules. Stable identity fields cannot be revised. Learning acceptance, provenance, and human proofreading are independent. This server has no delete, reset, file, SQL, shell, unrestricted import, Anki-write, or legacy-migration tools.",
     },
   );
 
@@ -366,16 +409,16 @@ export function createJapaneseStudyMcpServer(config: JapaneseStudyMcpConfig): Mc
     contents: [{ uri: REVIEW_RESOURCE_URI, mimeType: REVIEW_MIME_TYPE, text: reviewHtml,
       _meta: { ui: { prefersBorder: true, csp: { connectDomains: [], resourceDomains: [] } },
         "openai/widgetCSP": { connect_domains: [], resource_domains: [] },
-        "openai/widgetDescription": "日文單字與文法庫、熟悉度標記及翻卡自評。" } }],
+        "openai/widgetDescription": "日文教材庫、翻卡自評，以及能規劃練習、精讀日文、查用法、驗題與查看紀錄的學習桌。" } }],
   }));
   server.registerTool("study_open_review", {
     title: "開啟日文複習室",
-    description: "Open the Japanese study library and self-rated flashcards in ChatGPT. Use when the user wants to browse, memorize, or review vocabulary/grammar directly. Opening never records a review.",
+    description: "Open the Japanese study library and flashcards in ChatGPT. Use page=coach for 學習桌 to plan practice, read passages, look up usage, check a question or see ability and listening history. Opening never records a review.",
     annotations: readOnlyAnnotations,
-    inputSchema: { kind: z.enum(["vocab", "grammar"]).optional() },
-    outputSchema: { ...baseOutputSchema, contract_version: z.string().optional(), kind: z.string().optional(), kind_explicit: z.boolean().optional() },
+    inputSchema: { kind: z.enum(["vocab", "grammar"]).optional(), page: z.literal("coach").optional() },
+    outputSchema: { ...baseOutputSchema, contract_version: z.string().optional(), kind: z.string().optional(), kind_explicit: z.boolean().optional(), page: z.literal("coach").optional() },
     _meta: { ui: { resourceUri: REVIEW_RESOURCE_URI }, "openai/outputTemplate": REVIEW_RESOURCE_URI },
-  }, async ({ kind }) => safeResult(async () => ({ ...await client.reviewAppStatus(true), kind: kind || "vocab", kind_explicit: !!kind }), "已開啟日文複習室。"));
+  }, async ({ kind, page }) => safeResult(async () => ({ ...await client.reviewAppStatus(true), kind: kind || "vocab", kind_explicit: !!kind, ...(page ? { page } : {}) }), "已開啟日文複習室。"));
 
   server.registerTool(
     "study_get_summary",
@@ -446,6 +489,86 @@ export function createJapaneseStudyMcpServer(config: JapaneseStudyMcpConfig): Mc
         "已依使用者要求保存 typed 日文學習規則。",
       ),
   );
+
+  const coachOutput = { ...baseOutputSchema, contract_version: z.string().optional(),
+    result: z.record(z.unknown()).optional() };
+  const level = z.enum(["N1", "N2", "N3", "N4", "N5"]);
+  const scope = { requestedLevel: z.string().min(1).max(50).optional(),
+    targetLevels: z.array(level).min(1).max(5).optional() };
+  const dimension = z.enum(["recognition", "reading", "meaning", "listening", "production", "collocation", "sentence"]);
+  const exactId = z.string().trim().min(1).max(128);
+  const label = z.string().trim().min(1).max(500);
+  server.registerTool("study_get_practice_blueprint", {
+    title: "規劃個人化日文練習",
+    description: "Start here before authoring practice in GPT. Get eligible targets, dimensions, reasons and reference-only notes. Respect any shortfall. Mixed N4 bridges include N4-5. Write your own questions, then use study_preview_question_set.",
+    annotations: readOnlyAnnotations, outputSchema: coachOutput, _meta: appAccessible,
+    inputSchema: { ...scope, count: z.number().int().min(1).max(20).optional(), kind: targetKindSchema.optional(),
+      dimensions: z.array(dimension).min(1).max(7).optional() },
+  }, async args => safeResult(() => client.coach("blueprint", args), "已取得練習規劃，尚未出題。"));
+
+  server.registerTool("study_preview_question_set", {
+    title: "檢查題組與批改依據",
+    description: "Run before showing questions and again with grading. Supply accepted answer text, not option numbers. Check targets, repeats, rubric, answers and confidence. No semantic judgment. Verify naturalness and other valid answers yourself. Keep disputed grades unscored with planning disabled.",
+    annotations: readOnlyAnnotations, outputSchema: coachOutput, _meta: appAccessible,
+    inputSchema: { ...scope, plannedItemIds: z.array(exactId).min(1).max(20).optional(),
+      plannedDimensions: z.array(dimension).min(1).max(20).optional(),
+      questions: z.array(z.object({
+        prompt: z.string().min(1).max(2000), itemId: exactId, dimension, rubric: label,
+        choices: z.array(label).max(10).optional(), acceptedAnswers: z.array(label).min(1).max(12),
+        requiredForm: label.optional(), partialCredit: label.optional(), learnerAnswer: z.string().max(2000).optional(),
+        result: z.enum(["correct","partial","wrong","skipped","unscored","void"]).optional(),
+        confidence: z.enum(["high","medium","low","disputed"]).optional(),
+      }).strict()).min(1).max(20) },
+  }, async args => safeResult(() => client.coach("questions/preview", args), "已檢查題組結構，語意與多解仍須確認。"));
+
+  server.registerTool("study_get_ability_profile", {
+    title: "查詢日文分項能力證據",
+    description: "Read active scored questions by dimension or per-item evidence by exact IDs. Null means no observations. Do not infer mastery from missing or unclassified data.",
+    annotations: readOnlyAnnotations, outputSchema: coachOutput, _meta: appAccessible,
+    inputSchema: { itemIds: z.array(exactId).max(20).optional() },
+  }, async args => safeResult(() => client.coach("abilities", args), "已取得分項證據。"));
+
+  server.registerTool("study_analyze_reading", {
+    title: "分析日文文章與遊戲台詞",
+    description: "Analyze pasted Japanese text locally. Return lemmas, surface readings, manual labels and vocabulary/grammar candidates for GPT to explain. Never resolve ambiguous senses or label unknown words automatically.",
+    annotations: readOnlyAnnotations, outputSchema: coachOutput, _meta: appAccessible,
+    inputSchema: { text: z.string().min(1).max(4000).regex(/\S/), limit: z.number().int().min(1).max(100).optional() },
+  }, async args => safeResult(() => client.coach("reading", args), "已分析日文片段，未保存原文或修改標記。"));
+
+  server.registerTool("study_get_language_reference", {
+    title: "查詢文法、搭配與自他動詞資料",
+    description: "Look up a Japanese grammar pattern or base word in offline references. Compare usage, formation, examples and readings. Verify candidates before use. This does not certify a sense, grade or change the catalog.",
+    annotations: readOnlyAnnotations, outputSchema: coachOutput, _meta: appAccessible,
+    inputSchema: { title: exactId, kind: targetKindSchema, reading: z.string().max(128).optional() },
+  }, async args => safeResult(() => client.coach("reference", args), "已取得參考教材候選。"));
+
+  const trainerId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/);
+  const trainerText = z.string().max(10000);
+  const answerNumber = z.number().int().min(1).max(4);
+  const listeningInput = {
+    startedAt: offsetDateTimeSchema, completedAt: offsetDateTimeSchema, requestedLevel: level.optional(),
+    results: z.array(z.object({
+      ok: z.literal(true), setId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{2,80}$/),
+      attemptId: trainerId, submissionId: trainerId, score: z.number().int().min(0).max(20),
+      answeredCount: z.number().int().min(1).max(20), questionCount: z.number().int().min(1).max(20),
+      details: z.array(z.object({ questionId: trainerId, chosen: answerNumber, correct: z.boolean(),
+        correctOption: answerNumber, transcript: trainerText, explanation: z.object({
+          summary: trainerText, evidence: trainerText, translation: trainerText,
+        }).strict() }).strict()).min(1).max(20),
+    }).strict()).min(1).max(20),
+  };
+  server.registerTool("study_preview_listening_result", {
+    title: "預覽日文聽力成績",
+    description: "Relay all Japanese listening_submit_answer result batches unchanged for ONE complete attempt. Use actual timezone-aware times. Preview before saving. Missing questions and inconsistent results are rejected.",
+    annotations: readOnlyAnnotations, outputSchema: coachOutput, inputSchema: listeningInput,
+  }, async args => safeResult(() => client.coach("listening/preview", args), "已核對聽力成績，尚未寫入。"));
+
+  server.registerTool("study_record_listening_result", {
+    title: "保存已完成的日文聽力成績",
+    description: "Only when authorized, save the identical completed Japanese Trainer batches, times and preview fingerprint once. Never also call study_record_practice for this attempt. Retry unchanged.",
+    annotations: retrySafeWriteAnnotations, outputSchema: coachOutput,
+    inputSchema: { ...listeningInput, previewFingerprint: z.string().regex(/^[a-f0-9]{64}$/) },
+  }, async args => safeResult(() => client.coach("listening/record", args), "已核對並保存日文聽力紀錄。"));
 
   server.registerTool(
     "study_get_learning_context",
@@ -680,7 +803,7 @@ export function createJapaneseStudyMcpServer(config: JapaneseStudyMcpConfig): Mc
     {
       title: "預覽新增日語教材",
       description:
-        "Use this before creating a vocabulary or grammar item. It computes the stable identity and shows exact or possible duplicates without writing.",
+        "Read-only preview before creating a vocabulary or grammar item. For an ordinary explicit addition, prepare examples with a Japanese sentence and its Traditional Chinese translation, add useful usage notes or word relations, and set acceptedForLearning to true with the actual provenance. Set it to false for a proposal-only request. Inspect exact and possible duplicate candidates. Stop here for preview-only or no-write requests. An explicit write request allows the same-turn create when the preview permits it and the intended identity is unambiguous.",
       annotations: readOnlyAnnotations,
       inputSchema: { draft: itemDraftSchema },
       outputSchema: {
@@ -707,7 +830,7 @@ export function createJapaneseStudyMcpServer(config: JapaneseStudyMcpConfig): Mc
     {
       title: "新增日語教材",
       description:
-        "Use only after the user confirms a creation preview. Preserve the exact draft and fingerprint, and reuse operationId only for the same retry.",
+        "Use after a creation preview when the user explicitly requests the addition. That request is sufficient for preview and create in one turn. Never use for preview-only or no-write requests. Create only if can_create is true and the intended identity is unambiguous. An exact duplicate blocks creation. Report the existing item and revise it only when explicitly asked to supplement or revise it. Do not bypass duplicates with a new sense unless the user requested a distinct sense. Preserve the exact draft and preview fingerprint, and reuse operationId with the original payload for an exact retry.",
       annotations: retrySafeWriteAnnotations,
       inputSchema: {
         operationId: z.string().min(8).max(128),
@@ -727,7 +850,7 @@ export function createJapaneseStudyMcpServer(config: JapaneseStudyMcpConfig): Mc
     async (args) =>
       safeResult(
         () => client.createItem({ ...(args as CreateItemInput), actor: "chatgpt_mcp" }),
-        "已新增教材並建立來源、revision、待學清單與 SRS 排程。",
+        "已取得 Hub 的教材新增結果與項目識別。",
       ),
   );
 
@@ -736,7 +859,7 @@ export function createJapaneseStudyMcpServer(config: JapaneseStudyMcpConfig): Mc
     {
       title: "預覽教材修訂",
       description:
-        "Use this before revising an exact item. Only meaning, content, and tags can change; stable identity fields remain locked.",
+        "Read-only preview before revising an exact item. For examples, send only new bilingual pairs or translations missing from existing Japanese sentences. Hub appends or fills missing translations, deduplicates matching sentences, and reports EXAMPLE_TRANSLATION_CONFLICT for a different existing translation. For collocations and relatedWords, send the full desired list only when editing that field. Use legacy content only for a full replacement. An explicit request to supplement or revise the exact item allows same-turn apply. Stop after preview for preview-only or no-write requests.",
       annotations: readOnlyAnnotations,
       inputSchema: {
         itemId: z.string().min(1).max(128),
@@ -766,7 +889,7 @@ export function createJapaneseStudyMcpServer(config: JapaneseStudyMcpConfig): Mc
     {
       title: "套用教材修訂",
       description:
-        "Use only after the user confirms the before/after preview. Preserve its fingerprint and use a retry-stable operationId.",
+        "Use after the before/after preview when the user explicitly requests the revision or supplement for this exact item. No separate preview confirmation is needed. Never use for preview-only or no-write requests. Preserve the exact item id, changes, reason, and fingerprint. Reuse operationId with the original payload for an exact retry. Report translation conflicts. Use full content replacement to correct an existing translation only when the user explicitly requested that correction. Learning acceptance does not assert human proofreading.",
       annotations: retrySafeWriteAnnotations,
       inputSchema: {
         itemId: z.string().min(1).max(128),
@@ -935,7 +1058,7 @@ export function createJapaneseStudyMcpServer(config: JapaneseStudyMcpConfig): Mc
     {
       title: "建立自訂學習清單",
       description:
-        "Use when the user explicitly asks to create one bounded custom list. A list accepts only items of its declared kind.",
+        "Use when the user explicitly asks to create one bounded custom list. That request is sufficient; a separate confirmation is unnecessary. A list accepts only items of its declared kind.",
       annotations: retrySafeWriteAnnotations,
       inputSchema: {
         operationId: z.string().min(8).max(128),
@@ -965,7 +1088,7 @@ export function createJapaneseStudyMcpServer(config: JapaneseStudyMcpConfig): Mc
     {
       title: "加入教材至學習清單",
       description:
-        "Use when the user confirms exact stable item ids to add to one existing list. Kind mismatches are rejected.",
+        "Use when the user explicitly asks to add items to one existing list. Resolve the list and items to exact stable ids. The request is sufficient when the target is unambiguous. Preview-only requests must stay read-only. Kind mismatches are rejected. Use the same operationId and payload on retry.",
       annotations: retrySafeWriteAnnotations,
       inputSchema: {
         listId: z.string().min(1).max(128),
@@ -1137,7 +1260,7 @@ export function createJapaneseStudyMcpServer(config: JapaneseStudyMcpConfig): Mc
       title: "設定人工熟悉度分類",
       _meta: appAccessible,
       description:
-        "Use this when the user explicitly wants exact study item ids marked as known, unknown, uncertain, or suspended. Repeating the same labels is safe.",
+        "Use when the user explicitly asks to mark exact study items as known, unknown, uncertain, or suspended. The request is sufficient when the items and label are unambiguous. Preview-only requests must stay read-only. Repeating the same labels is safe.",
       annotations: retrySafeWriteAnnotations,
       inputSchema: {
         preserveNotes: z.boolean().optional(),
@@ -1170,7 +1293,7 @@ export function createJapaneseStudyMcpServer(config: JapaneseStudyMcpConfig): Mc
       title: "記錄一次答題結果",
       _meta: appAccessible,
       description:
-        "Use this when the user has completed one exact study item attempt. eventId must uniquely identify that attempt and must be reused on retry.",
+        "Record one exact completed study attempt. An explicit request to record is sufficient. eventId must uniquely identify that attempt and be reused on retry.",
       annotations: retrySafeWriteAnnotations,
       inputSchema: {
         eventId: z.string().min(8).max(128).describe("Caller-generated idempotency id for this one attempt."),
@@ -1302,6 +1425,7 @@ export function createJapaneseStudyMcpServer(config: JapaneseStudyMcpConfig): Mc
     "study_list_practice_sessions",
     {
       title: "列出練習歷史",
+      _meta: appAccessible,
       description:
         "Use this read-only tool to list recent practice sessions with bounded filters, authoritative score summaries, unresolved counts, revision state, and cursor pagination.",
       annotations: readOnlyAnnotations,
@@ -1438,6 +1562,7 @@ export function createJapaneseStudyMcpServer(config: JapaneseStudyMcpConfig): Mc
     "study_get_practice_session",
     {
       title: "取得練習歷史",
+      _meta: appAccessible,
       description:
         "Use this when an exact practice session id is known and the user wants its immutable questions, answers, targets, evidence, and score summary.",
       annotations: readOnlyAnnotations,

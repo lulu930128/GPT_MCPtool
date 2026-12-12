@@ -5,6 +5,7 @@ import argparse
 import json
 import math
 import os
+import re
 from pathlib import Path
 import socket
 import sqlite3
@@ -27,6 +28,7 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--mcp-root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--benchmark", choices=["before", "after"])
+    parser.add_argument("--coach", action="store_true")
     args = parser.parse_args()
     sys.path.insert(0, str(args.hub_root.resolve() / "src"))
     args.output.mkdir(parents=True, exist_ok=True)
@@ -60,13 +62,36 @@ def main() -> None:
                 })
         items[0]["title"] = '<img src=x onerror="window.pwned=1">'
         items[1]["meaning_tc"] = ""
-        items[2]["content"]["review_status"] = "needs_translation_and_content_review"
+        items[1]["reading"] = ""
+        items[1]["content"].update(review_status="proposed_requires_review", accepted_for_learning=True, examples=[])
+        items[2]["content"].update(review_status="proposed_requires_review", accepted_for_learning=True,
+                                   examples=[{"ja": "試験を受ける。"}])
         for index in (3, 903):
             items[index]["jlpt_level"] = "N2"
         items[1038]["jlpt_level"] = ""
         items[1039]["jlpt_level"] = "custom"
         items[1040]["jlpt_level"] = "N4-5"
         items[1040]["part_of_speech"] = ""
+        if args.coach:
+            demo = [
+                ("開ける", "あける", "打開", "窓を開けると、海が見えた。", "一打開窗，就看見了海。"),
+                ("窓", "まど", "窗戶", "窓から光が差し込む。", "陽光從窗戶灑進來。"),
+                ("涼しい", "すずしい", "涼爽", "今日は涼しいですね。", "今天很涼爽呢。"),
+                ("風", "かぜ", "風", "風が吹いている。", "正在吹風。"),
+                ("部屋", "へや", "房間", "部屋に戻った。", "回到了房間。"),
+                ("雨", "あめ", "雨", "雨が降ってきた。", "下起雨來了。"),
+            ]
+            for i, (title, kana, meaning, ja, zh) in zip((0, 6, 7, 8, 9, 10), demo, strict=True):
+                items[i].update(title=title, reading=kana, meaning_tc=meaning,
+                                canonical_key=json.dumps([title, kana, "demo"]),
+                                content={"examples": [{"ja": ja, "zh_tw": zh}]})
+            for i in (5, *range(11, 123), *range(1043, len(items))):
+                items[i]["jlpt_level"] = "N5"
+            items[1041].update(title="～にもかかわらず", reading="", meaning_tc="儘管…卻…",
+                               canonical_key=json.dumps(["～にもかかわらず", "test"]),
+                               content={"examples": [{"ja": "雨にもかかわらず、出かけた。", "zh_tw": "雖然下雨，還是出門了。"}]})
+            items[1042].update(title="～ついでに", reading="", meaning_tc="",
+                               canonical_key=json.dumps(["～ついでに", "test"]))
         repo.upsert_items(items)
         repo.set_manual_labels([
             {"item_id": "vocab:test-0000", "label": "unknown", "note": "保留原有筆記"},
@@ -130,7 +155,9 @@ def main() -> None:
 
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch()
-                if args.benchmark:
+                if args.coach:
+                    coach_acceptance(browser, url, settings.api_port, args, events, control, calls)
+                elif args.benchmark:
                     benchmark(browser, url, args, calls, hub_calls, settings.db_path)
                 else:
                     acceptance(browser, url, args, repo, control, calls, events)
@@ -145,6 +172,133 @@ def main() -> None:
             server.should_exit = True
             thread.join(timeout=5)
             listener.close()
+
+
+def coach_acceptance(browser, url, port, args, events, control, calls):
+    hub = f"http://127.0.0.1:{port}"
+
+    def post(action, payload):
+        request = urllib.request.Request(hub + "/api/v1/coach/listening/" + action,
+                                         json.dumps(payload).encode(), {"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return json.load(response)["result"]
+
+    batch = {"startedAt": "2026-11-01T04:00:00Z", "completedAt": "2026-11-01T04:01:00Z",
+             "results": [{"ok": True, "setId": "test", "submissionId": "demo", "attemptId": "test1",
+                          "score": 0, "answeredCount": 1, "questionCount": 1,
+                          "details": [{"questionId": "1", "chosen": 1, "correct": False, "correctOption": 2,
+                                       "transcript": "窓を開けてください。",
+                                       "explanation": {"summary": "請開窗", "translation": "請把窗打開。", "evidence": "窓"}}]}]}
+    post("record", dict(batch, previewFingerprint=post("preview", batch)["fingerprint"]))
+    before = events()
+    for widget in (False, True):
+        name = "widget" if widget else "hub"
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.add_init_script("""Object.defineProperty(navigator, 'clipboard', {value: undefined})""")
+        if widget:
+            page.add_init_script("localStorage.theme = 'dark'")
+        page.goto(url if widget else hub + "/dashboard")
+        loc = page.frame_locator("#app").locator if widget else page.locator
+        if widget:
+            loc('[data-page="coach"]').click()
+        root = loc("#study-coach")
+
+        def check_width():
+            assert root.evaluate("el => el.scrollWidth <= el.clientWidth+1 && document.documentElement.scrollWidth <= innerWidth+1")
+
+        def click(action):
+            root.locator(f'[data-act="{action}"]').first.click()
+
+        def tab(key):
+            root.locator(f'[data-view="{key}"]').click()
+
+        def shot(stage):
+            check_width()
+            page.screenshot(path=args.output / f"{name}-{stage}.png")
+
+        expect(root.locator('[data-act="choose"]')).to_have_count(5, timeout=15000)
+        shot("plan")
+        root.locator('[data-act="choose"]').nth(1).press("Enter")
+        expect(root.locator('.sc-lesson h3')).to_be_visible()
+        click("brief")
+        click("copy")
+        expect(root.locator('.sc-brief [role="status"]')).to_contain_text("手動複製")
+        expect(root.locator('.sc-brief textarea')).to_have_value(re.compile("study_preview_question_set"))
+        tab("check")
+        for field, value in {"prompt": "窓（　）開ける", "acceptedAnswers": "に", "choices": "が\nを", "rubric": "正確助詞"}.items():
+            root.locator(f'[name="{field}"]').fill(value)
+        root.locator('[name="rubric"]').press("Enter")
+        expect(root.locator('[data-result="check"]')).to_contain_text("不在選項")
+        root.locator('[name="acceptedAnswers"]').fill("を")
+        expect(root.locator('[data-result="check"]')).to_be_empty()
+        root.locator('[name="rubric"]').press("Enter")
+        expect(root.locator('[data-result="check"]')).to_contain_text("結構通過")
+        tab("read")
+        click("sample")
+        root.locator('[data-area="read"] .sc-primary').click()
+        expect(root.locator(".sc-text")).to_contain_text("窓", timeout=15000)
+        root.locator('[data-act="token"]').filter(has_text="開け").first.click()
+        expect(root.locator('.sc-definition')).to_contain_text("窓が開く")
+        shot("reading")
+        page.set_viewport_size({"width": 360, "height": 820})
+        shot("reading-mobile")
+        root.locator('[data-area="read"] [data-title="にもかかわらず"]').first.click()
+        expect(root.locator('[data-result="ref"]')).to_contain_text("儘管")
+        expect(root.locator('[data-result="ref"] ruby').first).to_be_visible()
+        check_width()
+        if widget:
+            control(failReference=True)
+            root.locator('[data-area="ref"] [data-title="開ける"]').click()
+            expect(root.locator('[data-result="ref"]')).to_contain_text("讀取失敗")
+            click("retry")
+            expect(root.locator('[data-result="ref"]')).to_contain_text("窓を開ける")
+            root.locator('[name="title"]').fill("遅い")
+            root.locator('[name="title"]').press("Enter")
+        root.locator('[data-area="ref"] [data-title="開ける"]').click()
+        expect(root.locator('[data-result="ref"]')).to_contain_text("窓を開ける")
+        if widget:
+            page.wait_for_timeout(1000)
+            expect(root.locator('[data-result="ref"]')).to_contain_text("窓を開ける")
+            assert any(c["arguments"].get("title") == "遅い" for c in calls())
+        tab("stats")
+        expect(root.locator('table')).to_contain_text("尚無紀錄")
+        click("session")
+        expect(root.locator('[data-result="session"]')).to_contain_text("請把窗打開")
+        check_width()
+        click("passage")
+        click("replace")
+        expect(root.locator('#sc-passage')).to_have_value("窓を開けてください。")
+        root.locator('#sc-passage').fill('🌧️<img src=x onerror=alert(1)>窓を開けた。')
+        root.locator('[data-area="read"] .sc-primary').click()
+        expect(root.locator('.sc-text')).to_contain_text('<img')
+        expect(root.locator('.sc-text img')).to_have_count(0)
+        expect(root.locator('.sc-text button').filter(has_text="窓")).to_have_count(1)
+        tab("plan")
+        click("brief")
+        click("choose")
+        shot("plan-mobile")
+        root.locator('[name="requestedLevel"]').select_option("N1")
+        root.locator('[data-area="plan"] .sc-primary').click()
+        expect(root.locator('[data-result="plan"]')).to_contain_text("還缺 5 項")
+        if widget:
+            assert not any(c["name"] in ("study_update_review_workspace", "study_record_attempt",
+                                         "study_record_listening_result", "study_set_manual_labels") for c in calls())
+            loc('[data-page="library"]').click()
+            expect(loc("#js-library")).to_be_visible()
+        else:
+            loc(".menu-toggle").click()
+            loc('[data-section="overview"]').click()
+            expect(loc("#section-overview")).to_be_visible()
+            loc(".menu-toggle").click()
+            loc('[data-section="quality"]').click()
+            loc('[data-grammar="～ついでに"]').first.click()
+            expect(root.locator('[data-result="ref"]')).to_contain_text("ついでに")
+        assert not errors, errors
+        page.close()
+    assert events() == before
+    print("Coach acceptance passed for dashboard and MCP iframe")
 
 
 def acceptance(browser, url, args, repo, control, calls, events):
@@ -168,6 +322,10 @@ def acceptance(browser, url, args, repo, control, calls, events):
     event_count = len(events())
     mark_positions = []
     expect(rows).to_have_count(50)
+    missing = loc('[data-item="vocab:test-0001"] .js-review-notes')
+    expect(missing).to_contain_text("缺少讀音")
+    expect(missing).to_contain_text("缺少日文例句")
+    expect(loc('[data-item="vocab:test-0002"] .js-review-notes')).to_contain_text("缺少繁中例句翻譯")
     expect(loc("#js-rows img")).to_have_count(0)
     assert page.frames[1].evaluate("window.pwned") is None
     expect(loc("#js-result-count")).to_have_text("1–50 / 1041")

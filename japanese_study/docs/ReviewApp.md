@@ -1,9 +1,14 @@
 # 日文複習室
 
-`study_open_review({ kind?: "vocab" | "grammar" })` 開啟 ChatGPT MCP App，
+`study_open_review({ kind?: "vocab" | "grammar", page?: "coach" })` 開啟 ChatGPT MCP App，
 resource URI 為 `ui://japanese-study/review-v1.html`。原有工具與本機管理工作台保留。
 
 ## 操作
+
+- 選「學習桌」或指定 `page: "coach"` 可直接規劃練習、精讀、查用法、驗題及查看分項紀錄。
+  預設 N3 → N2 五項，可調整後按「安排練習」。按「交給 GPT 練習」會先展開文字，
+  由使用者決定是否複製。複製權限受限時會選取文字。個別驗題和語意判定的範圍見 ToolContract.md。
+  聽力只讀取已匯入的歷史，選取逐字稿時若有精讀草稿，會先詢問再取代。
 
 - 單字／文法庫提供搜尋、JLPT、熟悉度篩選，每頁 50 筆，可前後換頁或輸入頁碼。
   清單先顯示摘要及資格狀態。可見列會批次讀取詳情，自動顯示例句及翻譯。
@@ -51,8 +56,9 @@ HTML、CSS、JavaScript 全部隨 resource 內嵌；沒有 CDN、字型下載或
 CSP 的 connect / resource domains 都為空。工具回傳的文字以 textContent 或跳脫後
 HTML 顯示，不能執行教材內的 HTML。
 
-`npm run build` 編譯 TypeScript 並複製固定四個 UI 資產到 `dist/src/ui`。
-source updater 的隔離 staging 也執行相同複製。buildId 涵蓋原本四個核心 JS、
+`npm run build` 編譯 TypeScript，把 coach.js 與 coach.css 併入 review.js 和 review.css，
+再輸出固定四個 UI 資產到 `dist/src/ui`。source updater 的隔離 staging 執行相同步驟。
+buildId 涵蓋原本四個核心 JS、
 `review-ui.js` 與四個 UI 資產；runtime owner 和 tray 使用相同順序計算。
 未增加 production dependency。
 
@@ -64,6 +70,7 @@ npm run smoke:http
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/test-runtime-control.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/test-review-build.ps1
 python tests/review-browser.py --hub-root C:/project/japanese-study-hub --output docs/agent-runs/review-app-local/browser
+python tests/review-browser.py --hub-root C:/project/japanese-study-hub --output docs/agent-runs/review-app-local/desk --coach
 ```
 
 驗證期間可把 MCP source 和 tests 複製到暫存 checkout，再使用既有依賴建置，
@@ -77,8 +84,8 @@ python tests/review-browser.py --hub-root C:/project/japanese-study-hub --output
 
 本機隔離驗證不等於 ChatGPT Host 已載入。正式採用需先透過既有 component owner
 載入 Hub source，再更新 MCP；不另開一套正式服務或改資料位置。
-Hub health 必須具有上列 capability，schema 為 12，MCP health 必須為 `1.3.0` /
-`learning-content-v8.1` / `toolCount=37` 且符合此次 artifact buildId。
+Hub health 必須具有上列 capability，schema 至少為 12，MCP health 必須為 `1.5.0` /
+`learning-content-v8.3` / `toolCount=44` 且符合此次 artifact buildId。
 之後更新 ChatGPT connector 的工具與 resource discovery，執行 `study_open_review`。
 需在正式 Host 確認 CSP、fullscreen、theme、按鈕寫入權限與讀回；
 不可僅憑 npm build 成功宣稱已完成正式採用。
