@@ -4,10 +4,24 @@ This is the independent bounded MCP adapter for
 `C:\project\english-study-hub`. It does not share source, data, runtime,
 ports, or tool identity with Japanese Study.
 
-The current application release is `0.4.0`. The `english-learning-v1`
+The current application release is `0.5.0`. The `english-learning-v1`
 contract version evolves independently from the package release.
 
-The compatible V1 envelope exposes seventeen tools:
+The compatible V1 envelope exposes 26 tools. [Coaching](docs/Coaching.md) describes the
+cross-client text workflow, answer visibility, duplicate handling, and source limits.
+Use Hub 0.4.0 (personal schema 3). Run `npm run smoke:coaching` with
+`ESTUDY_HUB_ROOT` set to the Hub checkout. The test launches an ephemeral Hub
+and two MCP clients against disposable databases and never invokes audio services.
+
+- `english_get_learning_context`
+- `english_get_progress`
+- `english_get_weaknesses`
+- `english_get_practice_blueprint`
+- `english_search_materials`
+- `english_validate_practice`
+- `english_start_practice`
+- `english_resume_practice`
+- `english_save_practice_answers`
 
 - `english_get_summary`
 - `english_search_items`

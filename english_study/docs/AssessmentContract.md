@@ -1,6 +1,8 @@
 # IELTS Assessment v2
 
-English Study MCP 0.4.0 provides 17 tools. Hub 0.3.0 uses schema 2.
+English Study MCP 0.5.0 provides 26 tools. Hub 0.4.0 uses schema 3.
+The separate [coaching workflow](Coaching.md) adds a third mutually exclusive
+`completion` input to practice preview and recording. This page describes the two assessment paths.
 The additive `english-learning-v1` envelope is retained so historical generic
 practice fingerprints remain compatible. Nested assessment documents use the
 Hub's canonical snake_case fields; existing practice envelopes use camelCase.

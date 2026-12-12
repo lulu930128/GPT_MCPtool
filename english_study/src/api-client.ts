@@ -1,3 +1,4 @@
+import type { Completion } from "./coaching-schema.js";
 import type { EnglishStudyMcpConfig } from "./config.js";
 import type { AssessmentInput } from "./assessment-schema.js";
 import type { ListeningResultInput } from "./listening-result-schema.js";
@@ -129,14 +130,28 @@ export class EnglishStudyHubClient {
       metadata: input.metadata ?? {},
     });
   }
-  previewPractice(submission?: PracticeSubmissionInput, listeningResult?: ListeningResultInput) {
-    return this.request("POST", "/api/v1/practice/submissions/preview", practicePayload(submission, listeningResult));
+  coachingRead(view: "context" | "weaknesses" | "progress" | "blueprint" | "materials",
+               args: Record<string, string | number | undefined>) {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(args)) if (value !== undefined) query.set(key, String(value));
+    const path = view === "blueprint" || view === "materials" ? view : "context";
+    if (path === "context") query.set("view", view);
+    return this.request("GET", `/api/v1/coaching/${path}?${query}`);
   }
-  recordPractice(input: { expectedFingerprint: string; submission?: PracticeSubmissionInput; listeningResult?: ListeningResultInput }) {
+  coachingSend(action: "validate" | "start" | "answers", payload: unknown) {
+    return this.request("POST", `/api/v1/coaching/${action}`, payload);
+  }
+  resumePractice(id: string) {
+    return this.request("GET", `/api/v1/coaching/resume/${encodeURIComponent(id)}`);
+  }
+  previewPractice(submission?: PracticeSubmissionInput, listeningResult?: ListeningResultInput, completion?: Completion) {
+    return this.request("POST", "/api/v1/practice/submissions/preview", practicePayload(submission, listeningResult, completion));
+  }
+  recordPractice(input: { expectedFingerprint: string; submission?: PracticeSubmissionInput; listeningResult?: ListeningResultInput; completion?: Completion }) {
     return this.request("POST", "/api/v1/practice/submissions", {
       expected_fingerprint: input.expectedFingerprint,
-      actor: "chatgpt_mcp",
-      submission: practicePayload(input.submission, input.listeningResult),
+      actor: input.completion ? "english_mcp" : "chatgpt_mcp",
+      submission: practicePayload(input.submission, input.listeningResult, input.completion),
     });
   }
   getPracticeSession(sessionId: string) {
@@ -196,8 +211,9 @@ function mapDraft(draft: ItemDraftInput): Record<string, unknown> {
   };
 }
 
-function practicePayload(submission?: PracticeSubmissionInput, listeningResult?: ListeningResultInput): Record<string, unknown> {
-  if (Boolean(submission) === Boolean(listeningResult)) throw new HubApiError("Provide exactly one of submission or listeningResult.", 422);
+function practicePayload(submission?: PracticeSubmissionInput, listeningResult?: ListeningResultInput, completion?: Completion): Record<string, unknown> {
+  if ([submission, listeningResult, completion].filter(Boolean).length !== 1) throw new HubApiError("Provide exactly one of submission, listeningResult or completion.", 422);
+  if (completion) return completion;
   return listeningResult ? { listening_result: listeningResult } : mapSubmission(submission!);
 }
 

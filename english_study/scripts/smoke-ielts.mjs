@@ -42,7 +42,7 @@ try {
     assert.equal(result.structuredContent.ok, true);
     return result.structuredContent;
   };
-  assert.equal((await english.listTools()).tools.length, 17);
+  assert.equal((await english.listTools()).tools.length, 26);
   assert.equal((await audio.listTools()).tools.length, 7);
   const essay = "Learning a language takes practice.\n".repeat(300);
   const assessment = {assessment_id: "assessment-writing-test", module: "academic", skill: "writing", scope: "task", question_keys: ["essay"],
@@ -61,7 +61,7 @@ try {
   assert.equal((await call(english, "english_list_practice_sessions", {skill: "writing"})).total, 1);
   const invalid = structuredClone(submission); invalid.assessments[0].overall_score = 5.3;
   assert.equal((await english.callTool({name: "english_preview_practice_record", arguments: {submission: invalid}})).isError, true);
-  evidence.checks.push("17/7 MCP tools", "Writing essay and rubric roundtrip", "Writing replay", "invalid band rejected", "history filter");
+  evidence.checks.push("26/7 MCP tools", "Writing essay and rubric roundtrip", "Writing replay", "invalid band rejected", "history filter");
 
   const kinds = ["single_choice", "multiple_choice", "text", "number", "matching"];
   const values = ["A", ["A", "C"], "environment", "7:30", {one: "A", two: "B"}];

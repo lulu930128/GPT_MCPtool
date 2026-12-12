@@ -12,7 +12,7 @@ try {
   const actual = await (await fetch(new URL("/health", url))).json();
   const expected = await (await fetch(new URL("/health", local.url))).json();
   assert.equal(actual.buildId, expected.buildId);
-  assert.equal(actual.toolCount, 17);
+  assert.equal(actual.toolCount, 26);
   await client.connect(new StreamableHTTPClientTransport(url));
   const call = async (name, args={}) => {
     const result = await client.callTool({name, arguments: args});
