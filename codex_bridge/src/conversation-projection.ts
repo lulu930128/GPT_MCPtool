@@ -163,6 +163,18 @@ export function reduceConversationNotification(
   if (!turnId) return current;
   const turn = ensureTurn(next, turnId, at);
 
+  if (notification.method === "turn/plan/updated") {
+    if (!Array.isArray(params.plan)) return current;
+    const steps: NonNullable<ConversationTurnProjection["plan"]>["steps"] = [];
+    for (const row of params.plan.slice(0, 60)) {
+      if (!isObject(row) || typeof row.step !== "string" ||
+          (row.status !== "pending" && row.status !== "inProgress" && row.status !== "completed")) return current;
+      steps.push({step: bounded(row.step, 400), status: row.status});
+    }
+    turn.plan = { steps, truncated: params.plan.length > steps.length,
+      explanation: typeof params.explanation === "string" ? bounded(params.explanation, 1000) : undefined };
+    return changed(next, at);
+  }
   if (notification.method === "thread/tokenUsage/updated") {
     const parsed = threadTokenUsageSchema.safeParse(params.tokenUsage);
     if (!parsed.success) return current;
@@ -478,6 +490,7 @@ function mergeTurn(current: ConversationTurnProjection | undefined, hydrated: Co
     startedAt: hydrated.startedAt ?? current.startedAt,
     completedAt: hydrated.completedAt ?? current.completedAt,
     durationMs: hydrated.durationMs ?? current.durationMs,
+    plan: current.plan,
     tokenUsage: current.tokenUsage,
     modelRouting: current.modelRouting,
   };
@@ -520,6 +533,7 @@ function mergeHydratedTurn(
     startedAt: hydrated.startedAt ?? current.startedAt,
     completedAt: hydrated.completedAt ?? current.completedAt,
     durationMs: hydrated.durationMs ?? current.durationMs,
+    plan: current.plan,
     tokenUsage: current.tokenUsage,
     modelRouting: current.modelRouting,
   };

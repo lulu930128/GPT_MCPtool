@@ -92,6 +92,7 @@ try {
     "codex_direct_thread_compact",
     "codex_direct_thread_fork",
     "codex_direct_thread_review",
+    "codex_image_stage",
     "codex_inventory",
     "codex_job_cancel",
     "codex_job_dispatch",
@@ -101,6 +102,7 @@ try {
     "codex_local_thread_list",
     "codex_local_thread_read",
     "codex_model_list",
+    "codex_pending_message",
     "codex_powershell_host_preflight",
     "codex_powershell_job_preview",
     "codex_powershell_normal_execute",
@@ -128,6 +130,7 @@ try {
     "codex_unified_conversation_get",
     "codex_unified_conversation_list",
     "codex_usage_status",
+    "codex_workspace_read",
     "render_codex_console",
   ]);
   for (const action of [
@@ -135,6 +138,7 @@ try {
     "codex_self_reload_challenge",
     "codex_approval_decide",
     "codex_artifact_read_chunk",
+    "codex_image_stage",
     "codex_conversation_send",
     "codex_job_cancel",
     "codex_job_dispatch",
@@ -232,7 +236,7 @@ try {
   assert.equal(reloadStatus.structuredContent.deployment, "NOT_DEPLOYED");
   assert.equal(runtime.store.selfReloadDrain, null, "Read-only reload status cannot acquire admission.");
   assert.equal(tools.find((tool) => tool.name === "codex_self_reload_request").annotations.readOnlyHint, false);
-  assert.equal(tools.find((tool) => tool.name === "render_codex_console")?._meta?.ui?.resourceUri, "ui://codex-bridge/chat-workspace-v18.html");
+  assert.equal(tools.find((tool) => tool.name === "render_codex_console")?._meta?.ui?.resourceUri, "ui://codex-bridge/chat-workspace-v20.html");
   for (const name of names.filter((name) => name.startsWith("codex_direct_") || name === "codex_model_list")) {
     assert.notDeepEqual(tools.find((tool) => tool.name === name)?._meta?.ui?.visibility, ["app"]);
     const properties = tools.find((tool) => tool.name === name)?.inputSchema.properties;
@@ -325,7 +329,12 @@ try {
   }
   for (const name of ["codex_usage_status", "codex_runtime_status", "codex_inventory", "codex_direct_thread_compact", "codex_direct_thread_review", "codex_direct_thread_fork"]) {
     const properties = tools.find((tool) => tool.name === name).inputSchema.properties;
-    for (const forbidden of ["method", "params", "cwd", "path", "command", "config", "sandbox", "permissions", "target", "delivery", "forceReload", "threadId"]) assert.equal(properties[forbidden], undefined);
+    for (const forbidden of ["method", "params", "cwd", "path", "command", "config", "sandbox", "permissions", "delivery", "forceReload", "threadId"]) assert.equal(properties[forbidden], undefined);
+    if (name==="codex_direct_thread_review") {
+      const targets = properties.target.anyOf ?? properties.target.oneOf;
+      assert.deepEqual(targets.map(t=>t.properties.type.const),["uncommittedChanges","baseBranch","commit","custom"]);
+      assert.ok(targets.every(t=>t.additionalProperties===false));
+    } else assert.equal(properties.target,undefined);
   }
 
   const statusResult = await client.callTool({ name: "codex_bridge_status", arguments: {} });
@@ -369,8 +378,8 @@ try {
     ["snapshot", "native"], "The read tool must expose separate snapshot and native recovery modes.");
 
   const resources = await client.listResources();
-  assert.ok(resources.resources.some((resource) => resource.uri === "ui://codex-bridge/chat-workspace-v18.html"));
-  const widget = await client.readResource({ uri: "ui://codex-bridge/chat-workspace-v18.html" });
+  assert.ok(resources.resources.some((resource) => resource.uri === "ui://codex-bridge/chat-workspace-v20.html"));
+  const widget = await client.readResource({ uri: "ui://codex-bridge/chat-workspace-v20.html" });
   assert.equal(runtime.controller.status, "idle", "Offline HTTP smoke must not start App Server.");
   assert.equal(widget.contents[0]?.mimeType, "text/html;profile=mcp-app");
   assert.match(widget.contents[0]?.text || "", /ui\/initialize/);
@@ -413,6 +422,24 @@ try {
   assert.equal(health.httpSessions.size, 0);
   assert.equal((await client.callTool({name:"codex_bridge_status", arguments:{}})).structuredContent.httpSessions.size, 1);
   assert.equal(saved.structuredContent.pipeline.records[0].workload.httpSessions.size, 1);
+  // No live model. Exercise the actual MCP schemas, ownership and duplicate receipts.
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const stage = dataClassification => client.callTool({name:"codex_image_stage",arguments:{projectId:"smoke",dataClassification,png}});
+  assert.equal((await stage("company_approved")).isError,true);
+  assert.match((await stage("public")).structuredContent.id,/^[a-f0-9]{64}$/);
+  const hits = await client.callTool({name:"codex_workspace_read",arguments:{projectId:"smoke",query:"fixture-only"}});
+  assert.equal(hits.structuredContent.matches[0].jobId,record.id);
+  await runtime.store.setThread(record.id,"thread");
+  await runtime.store.setTurn(record.id,"turn");
+  const pending = {jobId:record.id,threadId:"thread",expectedTurnId:"turn",requestId:randomUUID(),
+    operation:{kind:"save",text:"fixture later"}};
+  const save = () => client.callTool({name:"codex_pending_message",arguments:pending});
+  assert.equal((await save()).structuredContent.accepted,true);
+  assert.equal((await save()).structuredContent.delivery,"duplicate");
+  const evidence = await client.callTool({name:"codex_workspace_read",arguments:{jobId:record.id}});
+  assert.equal(evidence.structuredContent.turnId,"turn");
+  assert.equal(evidence.structuredContent.pending.length,1);
+  assert.equal(runtime.controller.status,"idle");
   await transport.terminateSession();
   assert.equal(handle.sessionStats().size, 0);
   assert.equal(handle.sessionStats().terminated, 1);
@@ -422,10 +449,10 @@ try {
     health: { version: health.version, buildId: health.buildId, controller: health.controller },
     toolCount: tools.length,
     normalExecution: "HTTP_SCHEMA_AND_NOT_DEPLOYED_VERIFIED_NO_OS_EXECUTION",
-    appOnlyActions: 17,
+    appOnlyActions: 18,
     finalizedTextBundle: bundleId,
     widgetMimeType: widget.contents[0]?.mimeType,
-    previewCreatedJobs, pollCorrelationVerified:true,
+    previewCreatedJobs, pollCorrelationVerified:true, workspaceVerified:true,
     pollReceipt:{socketBytes:applied.sample.bytes, httpMs:applied.sample.http, bridgeMs:applied.sample.service,
       widgetReportedMs:applied.sample.elapsedMs,widgetReportedRenderMs:applied.sample.renderMs,revision:applied.sample.revision},
   }, null, 2));

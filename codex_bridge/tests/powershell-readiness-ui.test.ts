@@ -66,6 +66,27 @@ test("configured NORMAL shows local confirmation while malformed ON claims stay 
   }
 });
 
+test("daily DIRECT configuration is independent of cached Host checks and never starts a probe", async () => {
+  const status = { ...deploymentStatus(), enabled: true, deployment: "AUTHENTICATED_DIRECT_REQUEST_REQUIRED",
+    NORMAL: "AUTHENTICATED_DIRECT_REQUEST_REQUIRED", hostDeployment: { mode: "daily" },
+    executionPolicy: { NORMAL: "AUTHENTICATED_DIRECT_REQUEST", ADMIN: "OFF" },
+    normalExecution: { configured: true, currentHostVerified: false, consent: "AUTHENTICATED_DIRECT_REQUEST" } };
+  for (const [code, checkState, expected] of [["NOT_CHECKED", "NOT_CHECKED", "尚未檢查"],
+    ["HOST_READY", "SUCCEEDED", "通過 · "], ["NORMAL_HOST_OWNER_REJECTED", "FAILED", "未通過"]]) {
+    const nativeTransport = { available: true, closed: false, observation: "CACHED_PREFLIGHT_ONLY",
+      provesCurrentReadiness: false, code, checkState, observedAt: code === "NOT_CHECKED" ? null : "2026-12-12T03:00:00Z" };
+    const f = fixture(job, true, name => name === "codex_powershell_status" ? { ...status, nativeTransport } : preview);
+    await f.openOperatorStatus();
+    assert.match(f.rendered(), /DIRECT NORMAL 已配置 · ADMIN OFF/);
+    assert.ok(f.rendered().includes(expected!));
+    assert.doesNotMatch(f.rendered(), /NOT_DEPLOYED|每筆本機確認/);
+    assert.ok(!f.calls.some(call => call.name === "codex_powershell_host_preflight"));
+    const bad = fixture(job, true, () => ({ ...status, nativeTransport, ADMIN: "ON" }));
+    await bad.openOperatorStatus();
+    assert.doesNotMatch(bad.rendered(), /DIRECT NORMAL 已配置/);
+  }
+});
+
 test("existing MCP status and job preview schemas are strict and read-only, with source-only gates", async (t) => {
   const server = new McpServer({ name: "readiness-test", version: "1" });
   registerPowerShellApprovalTools(server); // No snapshot reader or execution capability injected.
@@ -224,7 +245,10 @@ test("tool failures and malformed responses stay independently unavailable witho
       });
       await ui.openOperatorStatus();
       assert.match(ui.rendered(), /工具不可用或回傳不符契約 · UNVERIFIED/);
-      assert.match(ui.rendered(), /NOT_DEPLOYED · NORMAL\/ADMIN OFF/);
+      if (failedTool.endsWith("status")) {
+        assert.match(ui.rendered(), /PowerShell 狀態未確認/);
+        assert.doesNotMatch(ui.rendered(), /NORMAL\/ADMIN OFF|DIRECT NORMAL 已配置/);
+      } else assert.match(ui.rendered(), /NOT_DEPLOYED · NORMAL\/ADMIN OFF/);
       assert.doesNotMatch(ui.rendered(), /DO_NOT_RENDER_BACKEND_DETAILS|\bDEPLOYED\b/);
       if (failedTool.endsWith("status")) assert.match(ui.rendered(), /OBSERVED_NONZERO/);
       else assert.match(ui.rendered(), /Source 固定宣告/);

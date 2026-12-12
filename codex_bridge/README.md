@@ -1,5 +1,9 @@
 # Codex Handoff Bridge
 
+2026-12-12 Bridge 冷啟動時只讀取 daily 版本與獨立 CC 設定，不啟動 Host helper。判讀 `codex_powershell_status` 時以 `executionPolicy.NORMAL` 和 `hostDeployment.mode` 確認入口。daily 模式的 `installedRuntime.binding=ABSENT` 屬正常。`nativeTransport.active` 只表示正在處理呼叫，`NOT_CHECKED` 表示尚無明確檢查紀錄。每次原生請求仍重新驗證版本與 Host。ADMIN 保持關閉。
+
+2026-12-12 遠端 PowerShell NORMAL 沿用已驗證的 DIRECT 請求，不需本機確認。若 CC 托盤位於 Windows Job Object，固定 helper 會回報 `OWNER_IN_JOB`。請檢查 CC 啟動來源，單獨重啟 Bridge 無法更換托盤。狀態工具的 `nativeTransport.code` 是上次明確 preflight 的快取，最近一次 transport 若被此條件拒絕，另帶 `lastOwnerBlocker`。兩者均不證明目前 owner 身分。換版與驗證見 [CC 獨立 Runtime](../mcp_control_center/docs/IndependentRuntime.md)。
+
 2026-12-12 的 HTTP 修復保留 stateful MCP。沒有進行中請求、開啟中的 SSE 或執行中工具時，Session 完全閒置滿 30 分鐘後於下一次每分鐘巡檢回收。正常結束可送出協定 DELETE。已過期的 ID 回 HTTP 404，客戶端應先重新 initialize，再以原工作與收據 ID 讀回進度。工作、待核准和提交結果由既有持久化流程管理。普通換版與記憶體維護在確認沒有活動工作、核准和寫入操作後，先停止接受新請求、排空已接收的 HTTP 與工具，再複查並關閉。
 
 可從本機 `/health`、`codex_bridge_status` 與診斷 heartbeat 的 `httpSessions` 查目前數量、峰值、閒置時間、回收原因、進行中請求、串流和清理失敗次數。隔離重現請在元件目錄執行 `npm run build` 和 `node --expose-gc scripts/bench-http-sessions.mjs`，使用支援 `v8.queryObjects` 的 Node。測試使用暫存資料和加速的閒置時鐘。
@@ -50,7 +54,7 @@ bearer 的入口會回 `AUTHENTICATED_MCP_REQUIRED`。本輪未部署、未驗�
   active send/steer 與 cancel 必須指定 `expectedTurnId`，cancel 另帶 `requestId`。
   同 key 不同內容拒絕；不明 delivery 不重送。Receipt 持久保存，每 job 上限 10,000，達限拒絕新 direct 請求。
 - `codex_model_list(forceRefresh?)` 回傳模型、efforts、fetchedAt、cacheHit 與 controller identity。
-  Bridge 私有 CLI 精確釘版 `0.172.0`，Win32 native 隨官方套件同版安裝；模型可用性與 effort 以實際 App Server 回傳為準。
+  Bridge 私有 CLI 精確釘版 `0.177.3`，Win32 native 隨官方套件同版安裝；模型可用性與 effort 以實際 App Server 回傳為準。
   模型清單會讀取全部分頁；不完整或失敗不偽裝成空清單。
 - Direct content 可操作 user/auto_review job；續接或 steer 省略 reviewer 時沿用既有設定，
   歷史工作缺少 reviewer 時沿用 user。只有使用者明確要求且在 turn 之間才能變更 reviewer。
@@ -135,7 +139,7 @@ bearer 的入口會回 `AUTHENTICATED_MCP_REQUIRED`。本輪未部署、未驗�
 - 重啟後不自動重送未完成 turn，舊核准會標成 expired。
 - Windows tray、Startup shortcut 與 Secure MCP Tunnel lifecycle。
 
-第一版不接受 caller 指定任意本機路徑，也不提供二進位附件、專案檔案瀏覽或雙向目錄同步。App Server
+Bridge 不接受 caller 指定任意本機路徑，也不提供任意二進位附件、專案檔案瀏覽或雙向目錄同步。App Server
 發現的 project 必須是存在的實際目錄並通過敏感路徑 deny rules；只有經過
 Widget 驗證的純文字文件會取得固定、唯讀的 `codex-inbox` 路徑。Bridge 也沒有 commit、push、發布、
 刪除資料、背景網路存取或自動接受核准的工具。這是 MCP 工具邊界，不禁止 Codex 在明確授權的
@@ -391,7 +395,10 @@ Control Center Status 讀取限額 8192 bytes，驗證固定 contract／allowlis
 | `codex_runtime_status` | read-only | 統一 server／permission／sandbox／provider／feature diagnostics；分項降級 |
 | `codex_inventory` | read-only | configured project skills／hooks 與 server-wide MCP 狀態；不提供 call／reload |
 | `codex_direct_thread_compact` | model-visible action | 明確 compact idle job/thread，exact identity 與持久 receipt |
-| `codex_direct_thread_review` | model-visible action | inline uncommitted changes review，plan 權限與既有 history owner |
+| `codex_direct_thread_review` | model-visible action | 支援未提交變更、基準分支、commit、自訂指示。保留 inline、plan 與既有 history owner |
+| `codex_workspace_read` | read | 依 jobId、turnId 查看計畫、Diff、報告、交接與待送。依 projectId 搜尋 Bridge 工作 |
+| `codex_pending_message` | model-visible action | 明確要求後儲存、移除或手動送出待送訊息，需原 thread、turn 和獨立 requestId |
+| `codex_image_stage` | app-only action | 暫存由 Widget 重新轉檔的 PNG，只回傳識別碼與大小 |
 | `codex_direct_thread_fork` | blocked action | native protocol 無可復原的跨 owner fork transaction；不建立 native thread |
 
 `plan` 模式即使收到 file change request 也不能核准。公司資料分類另外要求控制台中的明確授權勾選。
@@ -412,7 +419,19 @@ Installed child 只增加核對過且存在的固定 Git／Python 目錄與固�
 
 ## 驗證
 
-MCP Apps Workspace UX v2 使用 `ui://codex-bridge/chat-workspace-v15.html`。歷史 message time 有 native／Bridge／turn／live lineage，
+## Codex 回合工作區
+
+「更多」→「回合紀錄、交接與待送」可切換回合。計畫只採用原生 `turn/plan/updated` 步驟，分段顯示進度。實際模型僅在當回合有 `model/rerouted` 證據時顯示，模型清單與提交參數各自標示。最近 token 用量不代表剩餘空間。交接摘要彙整目標、限制、前三回合摘錄、當回合計畫、指令和回覆，可編輯後帶入同專案新對話的背景，預設唯讀，需自行送出。
+
+- `codex_workspace_read({jobId,turnId,offset})` 省略 turnId 時讀目前回合。Diff 每段最多 20,000 字元，核對 sha256 後依 nextOffset 續讀。命令保留最近 20 筆，檔案最多列 100 項。舊紀錄缺乏回合歸屬的 diff.patch 留在原處。
+- 左欄「搜尋工作內容與封存對話」以當前專案搜尋。使用 `{projectId,query,date,status,model,archived,offset}`，日期為台北更新日，每次掃描 15 筆工作，每筆最多返回 3 段。即使無命中也要確認 nextOffset。對話選單可釘選、重新命名、封存或取消封存。釘選為 Bridge 本機設定。
+- 新查詢與管理限設定專案的個人或公開 Bridge 對話，排除公司歷史及分類不明的本機匯入。待送上限 10 筆，純文字，繫結當前 thread、turn、權限與模型。使用 Standard。手動送出會另開回合，回合已前進時須重新建立。沒有自動重送。封存前須移除待送工作。
+- 新回合可指定 `skills`（至多 8 個啟用且名稱唯一的原生 Skill）、`report: "engineering"`（僅限該回合的 JSON Schema）和 `imageIds`。執行中補充指示不接受這些欄位。工程報告為模型自述，請核對實際指令、Git 和部署收據。
+- 在「附加內容」選取 PNG、JPEG、WebP，每回合最多 3 張，每張原始上限 12 MB。Widget 轉換為最長邊 2048 px、最多 1,200,000 bytes 的 PNG。僅對已列出 image 輸入能力的模型開放。圖片保存在 runtime staging/images，識別碼綁定專案與分類。未自動清除，請勿傳送秘密或未獲授權的資料。
+- Review 的 `target.type` 可選 `uncommittedChanges`（預設）、`baseBranch`（branch）、`commit`（sha）、`custom`（instructions）。請用原 requestId 查詢不確定的送出結果。審查針對執行時工作區，不凍結 Git。
+- 隔離驗證可執行 `npm test`、`npm run widget:check`、`npm run smoke:http`，建置後執行 `node scripts/check-native-resume.mjs --workspace` 以 loopback fixture 檢查原生圖片、Skill、報告及對話管理。
+
+MCP Apps Workspace 使用 `ui://codex-bridge/chat-workspace-v20.html`。歷史 message time 有 native／Bridge／turn／live lineage，
 一般訊息只顯示 createdAt；未知時間不顯示。Fullscreen 提供 rail 搜尋、thread controls、turn summary 與按需讀取的 Codex 狀態 drawer；
 Review/Compact 沿用既有 exact-identity direct actions，accepted 後仍看 job lifecycle，沒有 fork UI。
 資料流與相容性見 [`docs/ConversationModel.md`](docs/ConversationModel.md)。
@@ -506,7 +525,7 @@ checkpoint。啟動時若 journal 比 checkpoint 新，Bridge 只依連續 revis
   reasoning summary。Command output、diff、error 與其他活動內容仍受 bounded storage、redaction 與 UI preview 上限。
 - 文字文件允許副檔名為 `.txt`、`.md`、`.log`、`.json`、`.yaml`、`.yml`、`.diff`、`.patch`；
   單份最多 500,000 字元／2,000,000 UTF-8 bytes，同一次最多 8 份且合計不超過 2,000,000 bytes。
-- 目前不提供跨主機檔案同步、二進位附件上傳、任意輸出檔案掃描，亦不會自動清除歷史 staging、
+- 目前不提供跨主機檔案同步、一般二進位附件上傳、任意輸出檔案掃描，亦不會自動清除歷史 staging、
   job inbox 或 `codex-inbox`；清理前必須停止 Bridge 並確認沒有執行中的 job。
 
 ## 本機 cooperative shutdown（Source，未部署）
@@ -593,6 +612,6 @@ stdout／stderr 不再受到 16 KiB 截斷或因此中止程序，完整捕獲�
 
 ## V2.1 正式版
 
-開發版本鎖定 Codex CLI 0.172.0。「更多」選單的「目標、佇列與對話搜尋」可在 Bridge 管理的對話查看原生目標、佇列、子代理與分頁歷史。符合原有操作條件的工作可儲存暫停的目標、清除目標及移除佇列項目。支援的非秘密選項題與 MCP 列舉表單由操作者在既有核准介面回答。
+開發版本鎖定 Codex CLI 0.177.3。「更多」選單的「目標、佇列與對話搜尋」可在 Bridge 管理的對話查看原生目標、佇列、子代理與分頁歷史。符合原有操作條件的工作可儲存暫停的目標、清除目標及移除佇列項目。支援的非秘密選項題與 MCP 列舉表單由操作者在既有核准介面回答。
 
 原生 App Server 重新接手 thread 時，持久化的 Goal 或 Queue 可自行開啟新回合，且實測會採用接手者的模型與推理強度。2026-11-26 已採用 v21-w7-w14-20261126（Build 7f27f218929df398）。App 提供暫停目標與移除佇列項目，自動續跑的設定繼承仍有上述限制。恢復、收據與降版條件見 [JobRecovery.md](docs/JobRecovery.md)。

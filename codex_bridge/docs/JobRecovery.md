@@ -17,7 +17,10 @@ jobs/<job_id>/
   conversation-events.jsonl.index   # derived checkpoint seek hint
   manifest.json.pending             # only while publishing a job event
   inbox/
-  diff.patch
+  diff.patch                       # legacy, no verified turn owner
+  t-<sha256(turnId)>.request.json   # exact input identity, selection and review target
+  t-<sha256(turnId)>.result.json    # published with the result manifest intent
+  t-<sha256(turnId)>.patch          # latest bounded aggregate for that turn
   result.json
 ```
 
@@ -122,7 +125,7 @@ state, not filesystem reversal.
 | --- | --- | --- |
 | Job remains `preparing`/`running` after restart | Bridge startup events and persisted manifest | Expect conversion to `interrupted`; do not replay automatically |
 | Approval disappeared | Approval list and restart time | It should be `expired`; wait for a new exact request |
-| Response missing but diff exists | Worktree status and `diff.patch` | Review partial changes before continuing |
+| Response missing but diff exists | Worktree status and the specific turn patch | Review partial changes before continuing |
 | Result exists but UI did not update | Job snapshot/state version and bounded events | Reload snapshot; do not dispatch duplicate job |
 | Duplicate user message | `clientMessageId` history | Reuse the same id for identical retry; changed content needs a new id |
 | Staged bundle incomplete | Bundle manifest, chunk count, size, SHA-256 | Re-upload/finalize; never dispatch incomplete text |

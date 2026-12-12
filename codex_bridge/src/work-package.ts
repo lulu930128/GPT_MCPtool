@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import type { ApprovalReviewer, DataClassification, ExecutionMode, ReasoningEffort, TextArtifactSummary, TurnSpeed, WorkPackage } from "./types.js";
+import type { ApprovalReviewer, DataClassification, ExecutionMode, ReasoningEffort, TextArtifactSummary, TurnOptions, TurnSpeed, WorkPackage } from "./types.js";
 
-export interface WorkPackageInput {
+export interface WorkPackageInput extends TurnOptions {
   speed?: TurnSpeed;
   projectId: string;
   title: string;
@@ -38,6 +38,7 @@ export function previewWorkPackage(input: WorkPackageInput): WorkPackagePreview 
     effort: input.effort,
     speed: normalizeTurnSpeed(input.speed),
     inputBundleIds: normalizeBundleIds(input.inputBundleIds),
+    ...turnOptions(input),
   };
   if (!(["plan", "workspace_write"] as string[]).includes(workPackage.executionMode)) {
     throw new Error(`Unsupported executionMode '${workPackage.executionMode}'.`);
@@ -83,6 +84,14 @@ function normalizeBundleIds(values: string[] | undefined): string[] {
     throw new Error("inputBundleIds contains duplicates.");
   }
   return normalized;
+}
+
+export function turnOptions(input: TurnOptions): TurnOptions {
+  return {
+    ...(input.skills?.length ? {skills: [...input.skills]} : {}),
+    ...(input.imageIds?.length ? {imageIds: [...input.imageIds]} : {}),
+    ...(input.report ? {report: input.report} : {}),
+  };
 }
 
 export function digestWorkPackage(workPackage: WorkPackage): string {

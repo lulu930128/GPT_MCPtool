@@ -14,7 +14,7 @@ import { JobStore } from "../dist/src/job-store.js";
 import { TextBundleStore } from "../dist/src/text-bundle-store.js";
 import { previewWorkPackage } from "../dist/src/work-package.js";
 
-const root = await mkdtemp(join(tmpdir(), "bridge-172-resume-"));
+const root = await mkdtemp(join(tmpdir(), "bridge-native-resume-"));
 const home = join(root, "home"), project = join(root, "project");
 await Promise.all([mkdir(home), mkdir(project)]);
 const native = resolve("node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe");
@@ -23,8 +23,12 @@ const environment = { SystemRoot: process.env.SystemRoot, WINDIR: process.env.Sy
   TEMP: root, TMP: root, PATH: dirname(process.execPath) + ";" + join(process.env.SystemRoot, "System32") };
 process.env.LOCALAPPDATA = environment.LOCALAPPDATA;
 const version = spawnSync(native, ["--version"], {env:environment, encoding:"utf8"}).stdout.trim();
-assert.equal(version, "codex-cli 0.172.0");
+const pinned = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")).dependencies["@openai/codex"];
+assert.equal(version, "codex-cli " + pinned);
 const model = "gpt-6.3-astra";
+const workspace = process.argv.includes("--workspace");
+const workspaceReport = JSON.stringify({status:"completed",summary:"Verified sample",tests:[],changedFiles:[],
+  findings:[],deployment:"none",remainingRisks:[],nextSteps:[],requiresUserDecision:false});
 const requests = [], notes = [], measurements = [], releases = [];
 let gate;
 const server = createServer(async (req, res) => {
@@ -32,13 +36,18 @@ const server = createServer(async (req, res) => {
   for await (const chunk of req) chunks.push(chunk);
   const body = JSON.parse(Buffer.concat(chunks));
   requests.push({ model: body.model, effort: body.reasoning?.effort, tier: body.service_tier ?? null });
-  if (requests.length === 1) {
+  if (workspace) {
+    const wire = JSON.stringify(body.input);
+    Object.assign(requests.at(-1),{image:wire.includes("input_image"),skill:wire.includes("sample-instruction"),
+      report:body.text?.format?.type});
+  }
+  if (!workspace && requests.length === 1) {
     await new Promise(resolve => { gate = resolve; });
     res.writeHead(429, {"Content-Type":"application/json"});
     res.end(JSON.stringify({error:{type:"usage_limit_reached",message:"Fixture usage limit reached",plan_type:"plus",resets_at:1999999999}}));
     return;
   }
-  const text = "Fixture complete.";
+  const text = workspace ? workspaceReport : "Fixture complete.";
   const item = {id:"msg_" + randomUUID(), type:"message", role:"assistant", status:"completed",
     content:[{type:"output_text",text,annotations:[]}]};
   const response = {id:"resp_" + randomUUID(), object:"response", created_at:1, model:body.model,
@@ -118,7 +127,61 @@ async function send(id, executionMode, approvalReviewer) {
   assert.equal((await controller.directMessage(input)).delivery,"duplicate");
   measurements.push({id,executionMode,approvalReviewer,turnId:head.id,ms:Math.round(performance.now()-start)});
 }
+async function testWorkspace() {
+  const skillDir=join(home,"skills","workspace-check");
+  await mkdir(skillDir,{recursive:true});
+  await writeFile(join(skillDir,"SKILL.md"),"---\nname: workspace-check\ndescription: Offline check\n---\nsample-instruction\n");
+  const models=await controller.listModels(true);
+  const selected=models.find(m=>m.inputModalities?.includes("image"));
+  assert.ok(selected,"fixture requires an image-capable model");
+  const {stageImage}=await import("../dist/src/turn-workspace.js");
+  const staged=await stageImage(config.stagingDir,"fixture","personal",
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+  const preview=previewWorkPackage({projectId:"fixture",title:"Workspace fixture",objective:"Check sample",
+    model:selected.id,report:"engineering",skills:["workspace-check"],imageIds:[staged.id]});
+  const start=await controller.dispatch({preview,previewDigest:preview.previewDigest,idempotencyKey:"workspace-check"});
+  jobId=start.record.id;
+  await until(()=>["completed","failed"].includes(store.get(jobId).status));
+  const job=store.get(jobId);
+  assert.equal(job.status,"completed",job.result?.message);
+  threadId=job.threadId;
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].report,"json_schema");
+  assert.equal(requests[0].image,true);
+  assert.equal(requests[0].skill,true);
+  assert.equal((await controller.workspaceRead(jobId)).report?.state,"model_report");
+  for (const operation of [{kind:"rename",name:"Renamed"},{kind:"archive"},{kind:"unarchive"}]) {
+    await controller.manageThread({jobId,threadId,expectedTurnId:job.turnId,requestId:randomUUID(),operation});
+    console.log(operation.kind,"OK");
+  }
+  assert.equal(store.get(jobId).archived,false);
+  const base={jobId,threadId,expectedTurnId:job.turnId};
+  const draftId=randomUUID();
+  await controller.pendingMessage({...base,requestId:draftId,operation:{kind:"save",text:"Next sample"}});
+  assert.equal(requests.length,1);
+  const sendDraft={...base,requestId:randomUUID(),operation:{kind:"send",id:draftId}};
+  await controller.pendingMessage(sendDraft);
+  await until(()=>["completed","failed"].includes(store.get(jobId).status));
+  const next=store.get(jobId);
+  assert.equal(next.status,"completed",next.result?.message);
+  assert.equal((await controller.pendingMessage(sendDraft)).delivery,"duplicate");
+  assert.equal(requests.length,2);
+  assert.equal(requests[1].report,undefined);
+  assert.equal((await controller.workspaceRead(jobId,job.turnId)).report?.state,"model_report");
+  const review={jobId,expectedThreadId:threadId,expectedTurnId:next.turnId,requestId:randomUUID(),
+    target:{type:"custom",instructions:"Review this sample."}};
+  await controller.directThreadAction("review",review);
+  await until(()=>["completed","failed"].includes(store.get(jobId).status));
+  const reviewed=store.get(jobId);
+  assert.equal(reviewed.status,"completed",reviewed.result?.message);
+  assert.equal((await controller.workspaceRead(jobId)).request.action.target.type,"custom");
+  console.log("pending send, replay and custom review OK");
+  console.log({version,requests});
+}
+
 try {
+  if (workspace) await testWorkspace();
+  else {
   const preview = previewWorkPackage({projectId:"fixture",title:"Quota fixture",objective:"Return fixture text",model,effort:"high",
     executionMode:"workspace_write",approvalReviewer:"auto_review"});
   const dispatch = await controller.dispatch({source:"model_direct",preview,previewDigest:preview.previewDigest,idempotencyKey:"fixture-quota"});
@@ -255,6 +318,7 @@ try {
   const journal = (await readFile(join(config.jobsDir,jobId,"events.jsonl"),"utf8")).trim().split("\n").map(JSON.parse);
   const verification = journal.filter(e=>e.type==="codex.resume.verification").map(e=>e.data);
   console.log(JSON.stringify({version,verification,threadId,priorTurn,releases,loadedAfterRelease,managedEvidence,measurements,requests,contexts,notes},null,2));
+  }
 } finally {
   gate?.();
   await controller.close();

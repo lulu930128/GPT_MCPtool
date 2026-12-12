@@ -44,7 +44,7 @@ try {
     $code='NORMAL_HOST_OWNER_REJECTED'
     if($failure -is [UnauthorizedAccessException] -or ($failure -is [ComponentModel.Win32Exception] -and $failure.NativeErrorCode -eq 5)){$code='NORMAL_HOST_ACCESS_DENIED'}
     elseif($failure -is [ComponentModel.Win32Exception] -or $failure -is [IO.IOException] -or $failure -is [TimeoutException]){$code='NORMAL_HOST_CONNECTION_FAILED'}
-    elseif($failure.Message -cin @('NORMAL_HOST_BINARY_MISSING','NORMAL_DEPLOYMENT_MISSING','NORMAL_HOST_LISTENER_NOT_RUNNING','HOST_TRANSPORT_BUSY','NORMAL_HOST_CONNECTION_FAILED')){$code=$failure.Message}
+    elseif($failure.Message -cin @('OWNER_IN_JOB','NORMAL_HOST_BINARY_MISSING','NORMAL_DEPLOYMENT_MISSING','NORMAL_HOST_LISTENER_NOT_RUNNING','HOST_TRANSPORT_BUSY','NORMAL_HOST_CONNECTION_FAILED')){$code=$failure.Message}
     [Console]::Error.WriteLine($code)
     exit 1
 } finally {

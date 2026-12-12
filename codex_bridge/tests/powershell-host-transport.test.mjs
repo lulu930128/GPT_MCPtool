@@ -137,7 +137,7 @@ test("deadline also covers activation; late activation cannot launch a child", a
   assert.equal(f.transport.status().closed, true);
 });
 
-for (const code of ["NORMAL_HOST_BINARY_MISSING", "NORMAL_HOST_LISTENER_NOT_RUNNING", "NORMAL_HOST_ACCESS_DENIED", "NORMAL_HOST_OWNER_REJECTED", "NORMAL_HOST_CONNECTION_FAILED"]) {
+for (const code of ["NORMAL_HOST_BINARY_MISSING", "NORMAL_HOST_LISTENER_NOT_RUNNING", "NORMAL_HOST_ACCESS_DENIED", "NORMAL_HOST_OWNER_REJECTED", "OWNER_IN_JOB", "NORMAL_HOST_CONNECTION_FAILED"]) {
   test(`pre-dispatch ${code} remains classified without issuing HostPort request`, async t => {
     const f=fixture(t), pending=f.transport.preflight(); await flush();
     f.child.stderr.write(code+"\n"); await flush(); f.exit();

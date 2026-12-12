@@ -72,6 +72,7 @@ export async function createBridgeRuntime(config: BridgeConfig, diagnostics?: Ru
   const hostPort = review.approvalStore ? createPowerShellHostPort({ store: review.approvalStore,
     projects: config.projects, readJob: id => store.snapshot(id) }) : undefined;
   const hostTransport = hostPort ? createNativeHostTransport(hostPort, config.installedBinding, config.projectRoot) : undefined;
+  await hostTransport?.initializeDeployment();
   const powershellHost = hostPort;
   const activity = { tools: 0, http: 0 };
   const maintenanceWork = (): MaintenanceWork => {

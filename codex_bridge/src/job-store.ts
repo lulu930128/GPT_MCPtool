@@ -7,6 +7,7 @@ import { MemoryMaintenanceError } from "./memory-maintenance.js";
 import { appendFile, copyFile, mkdir, open, readFile, readdir, stat, rename, unlink, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import type {
+  TurnOptions,
   BridgeProject,
   ConversationMessage,
   ConversationPersistenceDiagnostic,
@@ -43,8 +44,8 @@ import {
   reduceConversationNotification,
   type ConversationNotification,
 } from "./conversation-projection.js";
-import { normalizeTurnSpeed, recordModelSelection, renderRequestMarkdown } from "./work-package.js";
-import { sanitizeForStorage } from "./redaction.js";
+import { turnOptions, normalizeTurnSpeed, recordModelSelection, renderRequestMarkdown } from "./work-package.js";
+import { redactString, sanitizeForStorage } from "./redaction.js";
 import { CONVERSATION_DELIVERY, RecentConversationChanges, isCoalescibleConversationNotification } from "./conversation-delivery.js";
 
 const ACTIVE_STATUSES = new Set<JobStatus>(["queued", "preparing", "running", "awaiting_approval"]);
@@ -59,7 +60,7 @@ export interface CreateJobInput {
   inputArtifacts?: StagedTextArtifact[];
 }
 
-export interface AppendUserMessageInput extends ModelSelectionMetadata {
+export interface AppendUserMessageInput extends ModelSelectionMetadata, TurnOptions {
   speed?: TurnSpeed;
   clientMessageId: string;
   content: string;
@@ -72,7 +73,7 @@ export interface AppendUserMessageInput extends ModelSelectionMetadata {
   inputArtifacts?: StagedTextArtifact[];
 }
 
-export interface PrepareTurnInput extends ModelSelectionMetadata {
+export interface PrepareTurnInput extends ModelSelectionMetadata, TurnOptions {
   speed?: TurnSpeed;
   controlAction?: JobRecord["controlAction"];
   executionMode: ExecutionMode;
@@ -133,7 +134,7 @@ export class JobStore {
   private readonly conversationLocks = new Map<string, Promise<void>>();
   private readonly pendingConversations = new Map<string, ConversationThreadProjection>();
   private readonly conversationTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly pendingDiffs = new Map<string, string>();
+  private readonly pendingDiffs = new Map<string, {text:string; turnId?:string}>();
   private readonly conversationInputCounts = new Map<string, number>();
   private readonly conversationCommitCounts = new Map<string, number>();
   private readonly conversationFlushFailures = new Set<string>();
@@ -433,6 +434,7 @@ export class JobStore {
         currentExecutionMode: input.workPackage.executionMode,
         currentApprovalReviewer: input.workPackage.approvalReviewer,
         currentDataClassification: input.workPackage.dataClassification,
+        turnOptions: turnOptions(input.workPackage),
         model: input.workPackage.model,
         effort: input.workPackage.effort,
         speed: normalizeTurnSpeed(input.workPackage.speed),
@@ -452,6 +454,7 @@ export class JobStore {
         clientMessageId: `initial:${id}`,
         role: "user",
         content: input.workPackage.objective,
+        ...turnOptions(input.workPackage),
         context: input.workPackage.context || undefined,
         at: now,
         executionMode: input.workPackage.executionMode,
@@ -766,6 +769,7 @@ export class JobStore {
     const fingerprint = (message: AppendUserMessageInput | ConversationMessage) => JSON.stringify([
       message.content, message.context || "", message.executionMode, message.approvalReviewer,
       message.dataClassification, message.model, message.effort, message.speed ?? "standard",
+      turnOptions(message),
       (message.inputArtifacts ?? []).map(({ id, sha256 }) => [id, sha256]),
     ]);
     if (!existing || fingerprint(existing) !== fingerprint(input)) throw new Error("The client message id was already used for different content or settings.");
@@ -794,6 +798,7 @@ export class JobStore {
         id: randomUUID(),
         clientMessageId: input.clientMessageId,
         role: "user",
+        ...turnOptions(input),
         content: input.content,
         context: input.context || undefined,
         at: new Date().toISOString(),
@@ -836,6 +841,8 @@ export class JobStore {
       this.assertAdmissionOpen();
       record.restartInterruptedTurnId = undefined;
       record.controlAction = input.controlAction;
+      record.turnOptions = turnOptions(input);
+      this.artifactCache.delete(this.diffPath(jobId));
       record.status = "preparing";
       record.turnId = undefined;
       record.currentExecutionMode = input.executionMode;
@@ -965,12 +972,13 @@ export class JobStore {
     });
   }
 
-  async setDiff(jobId: string, diff: string): Promise<JobRecord> {
+  async setDiff(jobId: string, diff: string, turnId = this.summaries.get(jobId)?.turnId): Promise<JobRecord> {
+    if (turnId !== this.summaries.get(jobId)?.turnId) throw new Error("DIFF_TURN_CHANGED");
     const bounded = diff.length > 2_000_000 ? `${diff.slice(0, 2_000_000)}\n[diff truncated]\n` : diff;
-    await writeFile(this.diffPath(jobId), bounded, "utf8");
+    await replaceDurableText(this.turnPath(jobId,turnId ?? "",".patch"), redactString(bounded));
     return this.appendEvent(jobId, "codex.diff.updated", "Codex updated the aggregated diff.", {
       bytes: Buffer.byteLength(bounded),
-      truncated: bounded !== diff,
+      turnId, truncated: bounded !== diff,
     });
   }
 
@@ -997,7 +1005,10 @@ export class JobStore {
         this.pendingConversations.set(jobId, next);
         if (notification.method === "turn/diff/updated") {
           const diff = notification.params?.diff ?? notification.params?.unifiedDiff;
-          if (typeof diff === "string") this.pendingDiffs.set(jobId, diff.length > 2_000_000 ? `${diff.slice(0, 2_000_000)}\n[diff truncated]\n` : diff);
+          const turnId = this.summaries.get(jobId)?.turnId;
+          if (typeof diff === "string" && (!turnId || turnId === notification.params?.turnId)) {
+            this.pendingDiffs.set(jobId, {turnId, text:diff.slice(0,2_000_001)});
+          }
         }
         if (!this.conversationTimers.has(jobId)) {
           const timer = setTimeout(() => {
@@ -1013,6 +1024,14 @@ export class JobStore {
         }
         return returnProjection ? structuredClone(next) : undefined;
       });
+    }
+    if (notification.method === "turn/diff/updated") {
+      const diff = notification.params?.diff ?? notification.params?.unifiedDiff;
+      const turnId = this.summaries.get(jobId)?.turnId;
+      if (typeof diff === "string" && turnId && turnId === notification.params?.turnId) {
+        await this.flushConversation(jobId);
+        await this.setDiff(jobId,diff,turnId);
+      }
     }
     const updated = await this.updateConversation(jobId, (current) => reduceConversationNotification(current, notification, at));
     if (returnProjection) return structuredClone(updated);
@@ -1103,6 +1122,79 @@ export class JobStore {
         current.status = result.status;
         return { type: `codex.turn.${result.status}`, message: result.message, ...(failedClientMessageId ? {data:{failedClientMessageId}} : {}) };
       }, message, true);
+    });
+  }
+
+  async updateWorkspace(jobId: string, update: (record:JobRecord) => void) {
+    return this.mutate(jobId, record => {
+      this.assertAdmissionOpen();
+      update(record);
+      return {type:"workspace.updated",message:"Updated thread preferences or pending messages."};
+    });
+  }
+
+  async searchMessages(jobId:string, query:string) {
+    return this.committedRead(jobId, async () => {
+      const matches: {turnId?:string; snippet:string}[] = [];
+      const needle = query.toLowerCase();
+      const file = await open(this.messagesPath(jobId),"r");
+      try {
+        for await (const line of jsonLines(file)) {
+          const msg = JSON.parse(line.text) as ConversationMessage;
+          const at = msg.content.toLowerCase().indexOf(needle);
+          if (at !== -1) {
+            matches.push({turnId:msg.turnId,snippet:redactString(msg.content).slice(Math.max(0,at-60),at+140)});
+            if (matches.length>3) matches.shift();
+          }
+        }
+      } finally { await file.close(); }
+      return matches;
+    });
+  }
+
+  async turnEvidence(jobId: string, turnId: string, offset = 0) {
+    return this.committedRead(jobId, async () => {
+      const record = this.requireJob(jobId);
+      const projection = await this.loadProjection(jobId);
+      const turn = projection.turns.find(t => t.turnId === turnId);
+      const read = async (suffix: string) => {
+        try { return await readFile(this.turnPath(jobId, turnId, suffix), "utf8"); }
+        catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
+      };
+      const raw = await read(".request.json");
+      const saved = await read(".result.json");
+      if (!raw && !turn && !saved && record.turnId !== turnId) throw new Error("UNKNOWN_JOB_TURN");
+      const request: (TurnOptions & {turnId:string;clientMessageId?:string;action?:JobRecord["controlAction"]}) | undefined =
+        raw ? JSON.parse(raw) : undefined;
+      if (request && request.turnId!==turnId) throw new Error("TURN_REQUEST_MISMATCH");
+      const result: JobResult | undefined = saved ? JSON.parse(saved) :
+        record.result?.turnId === turnId ? record.result : undefined;
+      if (result?.turnId && result.turnId!==turnId) throw new Error("TURN_RESULT_MISMATCH");
+      const diff = await read(".patch");
+      if (offset < 0 || offset > (diff?.length ?? 0)) throw new Error("INVALID_DIFF_OFFSET");
+      let end=offset+20000;
+      if (diff && end < diff.length && /[\uD800-\uDBFF]/.test(diff[end-1])) end--;
+      const text = diff?.slice(offset,end);
+      if (request?.clientMessageId) await this.loadMessages(jobId);
+      const message = request?.clientMessageId ?
+        (await this.readMessagesById(jobId, new Set([request.clientMessageId])))[0] : undefined;
+      return {turnId, request, message: message?.content ?? turn?.items.find(i=>i.type==="userMessage")?.text,
+        attachments: message?.inputArtifacts,
+        recentHistory: projection.turns.slice(0,Math.max(0,projection.turns.indexOf(turn!))).slice(-3).map(t=>({
+          turnId:t.turnId, status:t.status, question:t.items.find(i=>i.type==="userMessage")?.text?.slice(0,300),
+          conclusion:t.items.filter(i=>i.type==="agentMessage").at(-1)?.text?.slice(-700),
+        })),
+        lastCompact: projection.turns.flatMap(t=>t.items)
+          .filter(i=>i.activityType==="contextCompaction" && i.status==="completed").at(-1)?.updatedAt,
+        status: result?.status ?? turn?.status ?? (record.turnId === turnId ? record.status : undefined),
+        result, plan:turn?.plan, usage:turn?.tokenUsage, routing:turn?.modelRouting,
+        executedModel:turn?.modelRouting?.executedModel ?? null,
+        commands:turn?.items.filter(i=>i.type==="commandExecution").slice(-20).map(i=>({
+          command:i.command?.slice(0,500), status:i.status, exitCode:i.exitCode})),
+        changes:turn?.items.flatMap(i=>i.changes?.map(c=>c.path) ?? []).slice(0,100),
+        diff: diff === undefined ? null : {text, offset, sha256:createHash("sha256").update(diff).digest("hex"),
+          truncated:diff.endsWith("[diff truncated]"+String.fromCharCode(10)),
+          nextOffset:end < diff.length ? end : null}};
     });
   }
 
@@ -1273,7 +1365,8 @@ export class JobStore {
     const path = this.manifestPath(jobId) + ".pending";
     const staged = path + ".tmp";
     const offset = (await stat(this.eventsPath(jobId))).size;
-    const effects = {message, messageOffset: message ? (await stat(this.messagesPath(jobId))).size : undefined, publishResult};
+    const effects = {start: event.type === "codex.turn.started" ? {clientMessageId: event.data?.clientMessageId} : undefined,
+      message, messageOffset: message ? (await stat(this.messagesPath(jobId))).size : undefined, publishResult};
     let published = false;
     this.writingManifests.add(jobId);
     try {
@@ -1378,7 +1471,7 @@ export class JobStore {
     return messages;
   }
 
-  private async applyManifestEffects(record: JobRecord, effects: { message?: ConversationMessage; messageOffset?: number; publishResult?: boolean }) {
+  private async applyManifestEffects(record: JobRecord, effects: { message?: ConversationMessage; messageOffset?: number; publishResult?: boolean; start?: {clientMessageId?: unknown} }) {
     const jobId = record.id;
     if (effects.message) {
       const message = effects.message;
@@ -1392,9 +1485,16 @@ export class JobStore {
         this.cacheMessage(jobId, message);
       }
     }
+    if (effects.start && record.turnId) {
+      const request = {turnId:record.turnId, clientMessageId:effects.start.clientMessageId,
+        model:record.model, effort:record.effort, speed:record.speed, action:record.controlAction,
+        executionMode:record.currentExecutionMode, reviewer:record.currentApprovalReviewer, ...record.turnOptions};
+      await replaceDurableText(this.turnPath(jobId, record.turnId, ".request.json"), JSON.stringify(request));
+    }
     if (effects.publishResult) {
       const result = record.result;
       if (!result || result.status !== record.status || (result.turnId && result.turnId !== record.turnId)) throw new Error("INVALID_RESULT_INTENT");
+      if (record.turnId) await replaceDurableText(this.turnPath(jobId, record.turnId, ".result.json"), JSON.stringify(result));
       await replaceDurableText(this.resultPath(jobId), JSON.stringify(result, null, 2) + "\n");
       await replaceDurableText(this.responsePath(jobId), result.output || result.message);
     }
@@ -1507,7 +1607,7 @@ export class JobStore {
       const pending = this.pendingConversations.get(jobId);
       const diff = this.pendingDiffs.get(jobId);
       if (diff !== undefined) {
-        await this.setDiff(jobId, diff);
+        if (this.summaries.get(jobId)?.turnId === diff.turnId) await this.setDiff(jobId, diff.text, diff.turnId);
         this.pendingDiffs.delete(jobId);
       }
       const base = pending ?? current;
@@ -1958,8 +2058,13 @@ export class JobStore {
     return join(this.jobDir(jobId), "conversation-events.jsonl");
   }
 
+  private turnPath(jobId: string, turnId: string, suffix: string) {
+    return join(this.jobDir(jobId), "t-" + createHash("sha256").update(turnId).digest("hex") + suffix);
+  }
+
   private diffPath(jobId: string): string {
-    return join(this.jobDir(jobId), "diff.patch");
+    const turnId = this.summaries.get(jobId)?.turnId;
+    return this.turnPath(jobId, turnId ?? "", ".patch");
   }
 
   private resultPath(jobId: string): string {
@@ -2102,6 +2207,7 @@ function applyConversationPatch(
       if (turnPatch.startedAt !== undefined) turn.startedAt = turnPatch.startedAt;
       if (turnPatch.completedAt !== undefined) turn.completedAt = turnPatch.completedAt;
       if (turnPatch.durationMs !== undefined) turn.durationMs = turnPatch.durationMs;
+      if (turnPatch.plan !== undefined) turn.plan = structuredClone(turnPatch.plan);
       if (turnPatch.tokenUsage !== undefined) turn.tokenUsage = structuredClone(turnPatch.tokenUsage);
       if (turnPatch.modelRouting !== undefined) turn.modelRouting = structuredClone(turnPatch.modelRouting);
       for (const itemPatch of turnPatch.items) {
@@ -2281,6 +2387,7 @@ function conversationPatch(
       startedAt: previousTurn.startedAt,
       completedAt: previousTurn.completedAt,
       durationMs: previousTurn.durationMs,
+      plan: previousTurn.plan,
       tokenUsage: previousTurn.tokenUsage,
       modelRouting: previousTurn.modelRouting,
     }) !== JSON.stringify({
@@ -2288,6 +2395,7 @@ function conversationPatch(
       startedAt: nextTurn.startedAt,
       completedAt: nextTurn.completedAt,
       durationMs: nextTurn.durationMs,
+      plan: nextTurn.plan,
       tokenUsage: nextTurn.tokenUsage,
       modelRouting: nextTurn.modelRouting,
     });
@@ -2351,7 +2459,8 @@ export function toSummary(record: JobRecord): JobSummary {
     id: record.id,
     projectId: record.project.id,
     projectName: record.project.name,
-    title: record.workPackage.title,
+    title: record.displayName ?? record.workPackage.title,
+    pinned: record.pinned, archived: record.archived, pendingCount: record.pendingMessages?.length,
     objective: record.workPackage.objective,
     executionMode: record.currentExecutionMode ?? record.workPackage.executionMode,
     approvalReviewer: record.currentApprovalReviewer ?? record.workPackage.approvalReviewer ?? "user",

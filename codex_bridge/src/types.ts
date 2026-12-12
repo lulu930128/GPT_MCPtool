@@ -34,7 +34,29 @@ export interface BridgeProject {
   path: string;
 }
 
-export interface WorkPackage {
+export interface TurnOptions {
+  skills?: string[];
+  imageIds?: string[];
+  report?: "engineering";
+}
+
+export type ReviewTarget = { type: "uncommittedChanges" } | { type: "baseBranch"; branch: string }
+  | { type: "commit"; sha: string; title?: string | null } | { type: "custom"; instructions: string };
+
+export interface PendingMessage {
+  id: string;
+  text: string;
+  threadId: string;
+  turnId: string;
+  model?: string;
+  effort?: ReasoningEffort;
+  executionMode: ExecutionMode;
+  approvalReviewer: ApprovalReviewer;
+  dataClassification: "personal" | "public";
+  speed: TurnSpeed;
+}
+
+export interface WorkPackage extends TurnOptions {
   speed?: TurnSpeed;
   projectId: string;
   title: string;
@@ -91,6 +113,11 @@ export interface CodexReasoningEffortOption {
 }
 
 export interface CodexModelOption {
+  inputModalities?: string[];
+  serviceTiers?: string[];
+  modelSpecialty?: string;
+  multiAgentVersion?: string;
+  upgrade?: string;
   id: string;
   displayName: string;
   isDefault: boolean;
@@ -98,7 +125,7 @@ export interface CodexModelOption {
   supportedReasoningEfforts: CodexReasoningEffortOption[];
 }
 
-export interface ConversationMessage extends ModelSelectionMetadata {
+export interface ConversationMessage extends ModelSelectionMetadata, TurnOptions {
   speed?: TurnSpeed;
   id: string;
   clientMessageId?: string;
@@ -173,6 +200,7 @@ export interface ConversationItemProjection extends ModelSelectionMetadata {
 }
 
 export interface ConversationTurnProjection {
+  plan?: { explanation?: string; steps: { step: string; status: "pending" | "inProgress" | "completed" }[]; truncated: boolean };
   turnId: string;
   status: string;
   items: ConversationItemProjection[];
@@ -291,7 +319,12 @@ export interface JobRecord extends ModelSelectionMetadata {
   restartInterruptedTurnId?: string;
   nativeRequest?: NativeRequest;
   speed?: TurnSpeed;
-  controlAction?: { kind: "compact" | "review"; priorTurnId: string };
+  controlAction?: { kind: "compact" | "review"; priorTurnId: string; target?: ReviewTarget };
+  turnOptions?: TurnOptions;
+  pendingMessages?: PendingMessage[];
+  displayName?: string;
+  archived?: boolean;
+  pinned?: boolean;
   dispatchSource?: "app" | "model_direct";
   directRequests?: Record<string, { digest: string; state: "pending" | "completed" | "unknown"; inputVersion?: 2 | 3 | 3 }>;
   schemaVersion: 1;
@@ -324,6 +357,9 @@ export interface NativeRequest {
 }
 
 export interface JobSummary extends ModelSelectionMetadata {
+  archived?: boolean;
+  pinned?: boolean;
+  pendingCount?: number;
   nativeRequest?: NativeRequest;
   resultScope?: "current_turn" | "previous_turn" | "unknown_turn";
   speed?: TurnSpeed;

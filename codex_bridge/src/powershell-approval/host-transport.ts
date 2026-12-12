@@ -49,15 +49,31 @@ export function createNativeHostTransport(port: PowerShellHostPort, installed?: 
   let retainedExit: Promise<void> | undefined;
   let lastCode = "NOT_DEPLOYED";
   let deploymentMode: "installed" | "daily" | "unverified" = installed ? "installed" : "unverified";
+  let deploymentError: string | undefined;
+  // Cache selector metadata for diagnostics only. Each native operation re-reads
+  // the selection and must still authenticate the actual owner and channel.
+  async function readDeployment() {
+    try {
+      const context = await resolvePowerShellHostContext(installed, codeRoot);
+      deploymentMode = context?.mode ?? "unverified";
+      deploymentError = undefined;
+      return context;
+    } catch (error) {
+      deploymentMode = "unverified";
+      deploymentError = error instanceof Error && ["NORMAL_DEPLOYMENT_MISSING", "NORMAL_DEPLOYMENT_INVALID",
+        "NORMAL_DEPLOYMENT_SELECTION_CHANGED", "NORMAL_HOST_ACCESS_DENIED"].includes(error.message)
+        ? error.message : "HOST_TRANSPORT_UNAVAILABLE";
+      return undefined;
+    }
+  }
   let preflightObservation = { code: "NOT_CHECKED", observedAt: null as string | null };
   const run = (review?: { requestId: string; digest: string }): Promise<{ code: string }> => {
       if (stopping) return Promise.resolve({ code: "HOST_TRANSPORT_CLOSED" });
       if ((!installed && !codeRoot) || process.platform !== "win32") return Promise.resolve({ code: "NOT_DEPLOYED" });
       if (active) return Promise.resolve({ code: "HOST_TRANSPORT_BUSY" });
       active = (async () => {
-        const context = await resolvePowerShellHostContext(installed, codeRoot);
-        if (!context) return { code: "NORMAL_DEPLOYMENT_MISSING" };
-        deploymentMode = context.mode;
+        const context = await readDeployment();
+        if (!context) return { code: deploymentError ?? "NORMAL_DEPLOYMENT_MISSING" };
         if (stopping) return { code: "HOST_TRANSPORT_CLOSED" };
         const receiver = review ? createHostReceiver(port, review) : undefined;
         const session = receiver?.session ?? randomUUID(), expiresAt = receiver?.expiresAt ?? Date.now() + 120_000;
@@ -86,7 +102,7 @@ export function createNativeHostTransport(port: PowerShellHostPort, installed?: 
           const code = chunk.toString("utf8").trim();
           if (!nativeChannel && ["NORMAL_DEPLOYMENT_MISSING", "NORMAL_HOST_BINARY_MISSING",
             "NORMAL_HOST_LISTENER_NOT_RUNNING", "NORMAL_HOST_ACCESS_DENIED", "NORMAL_HOST_OWNER_REJECTED",
-            "NORMAL_HOST_CONNECTION_FAILED", "HOST_TRANSPORT_BUSY"].includes(code)) startupCode = code;
+            "OWNER_IN_JOB", "NORMAL_HOST_CONNECTION_FAILED", "HOST_TRANSPORT_BUSY"].includes(code)) startupCode = code;
           stop();
         });
         child.stdout.on("data", (chunk: Buffer) => {
@@ -151,13 +167,14 @@ export function createNativeHostTransport(port: PowerShellHostPort, installed?: 
           // may use a fresh channel; an uncertain still-running helper seals it.
           return { code: !failed && final ? final : startupCode ?? "HOST_TRANSPORT_UNKNOWN" };
         } finally { clearTimeout(timer); if (nativeChannel) channels.delete(nativeChannel); await receiver?.close(); cancel = undefined; }
-      })().catch(error => ({ code: error instanceof Error && ["NORMAL_DEPLOYMENT_MISSING", "NORMAL_DEPLOYMENT_INVALID",
-        "NORMAL_DEPLOYMENT_SELECTION_CHANGED", "NORMAL_HOST_ACCESS_DENIED"].includes(error.message)
-        ? error.message : "HOST_TRANSPORT_UNAVAILABLE" })).then(value => { lastCode = value.code; return value; })
+      })().catch(() => ({ code: "HOST_TRANSPORT_UNAVAILABLE" })).then(value => { lastCode = value.code; return value; })
         .finally(() => { active = undefined; });
       return active;
   };
   return Object.freeze({
+    async initializeDeployment() {
+      if (!installed && codeRoot && process.platform === "win32") await readDeployment();
+    },
     // Explicit diagnostic only. The deadline includes installed activation checks.
     // A timeout seals this transport; retain the outstanding child/operation for
     // close(), without retry, force kill or a replacement owner.
@@ -174,6 +191,7 @@ export function createNativeHostTransport(port: PowerShellHostPort, installed?: 
     },
     inspect: (requestId: string, digest: string) => run({ requestId, digest }),
     status: () => ({ code: lastCode, active: !!active, closed: stopping, deploymentMode,
+      ...(deploymentError ? { deploymentError } : {}),
       preflight: { ...preflightObservation }, authorization: "AUTHENTICATED_DIRECT_REQUEST" }),
     async close() {
       stopping = true; cancel?.();

@@ -721,7 +721,7 @@
         font-size: 12px;
       }
       .error-bar.visible { transform: translate(-50%, 0); opacity: 1; pointer-events: auto; }
-      .error-bar.notice { border-color: #355d49; background: #14231b; color: #b8e8cc; }
+      .error-bar.notice { pointer-events:none; bottom:auto; top:12px; border-color: #355d49; background: #14231b; color: #b8e8cc; }
 
       .artifact {
         position: fixed;
@@ -1940,6 +1940,52 @@
         #console .run-settings { flex-basis: 155px; }
         #console .settings-popover { position: fixed; left: 20px; bottom: 80px; max-height: min(330px, 60vh); overflow-y: auto; }
       }
+      /* Turn notebook follows the same three-pane workbench on desktop and mobile. */
+      .notebook, .nb-tools, .nb-list { font: 14px/1.55 "Segoe UI","Microsoft JhengHei",sans-serif; color:var(--ledger-ink); overflow-wrap:anywhere; }
+      .notebook[open] { height: min(780px,calc(100% - 32px)); width:min(574px,calc(100% - 24px)); }
+      .notebook .operator-head { padding:13px 18px; align-items:center; }
+      .notebook .operator-content { padding:0 18px 22px; overscroll-behavior:contain; }
+      .nb-section { padding:16px 0; border-bottom:1px solid var(--ledger-line); }
+      .nb-section h3,.nb-section summary { font-size:15px; font-weight:600; margin:0; }
+      .nb-section summary { cursor:pointer; }
+      .nb-tools { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+      .nb-section .nb-tools,.nb-section p,.nb-section textarea { margin:9px 0 0; }
+      .nb-section textarea { min-height:84px; resize:vertical; width:100%; }
+      .nb-tools > *, .notebook input, .notebook select, .notebook textarea { min-width:0; max-width:100%; }
+      .nb-tools input:not([type=checkbox]), .nb-tools select { flex:1 1 125px; }
+      .notebook :is(input,textarea,select), .nb-tools button,.nb-button, .nb-file { font:inherit; font-size:13px; border:1px solid var(--ledger-line-strong); color:var(--ledger-ink); background:var(--ledger-surface); padding:6px 10px; border-radius:7px; }
+      .nb-tools button, .nb-button, .nb-file { cursor:pointer; }
+      .nb-file { position:relative; overflow:hidden; }
+      .nb-file input { position:absolute; inset:0; opacity:0; cursor:pointer; }
+      .nb-tools button:hover, .nb-button:hover,.nb-file:hover { background:var(--ledger-hover); }
+      .nb-tools button:disabled,.nb-button:disabled { opacity:.48; cursor:default; }
+      .nb-tools :focus-visible,.nb-button:focus-visible,.nb-file:focus-within,.notebook :focus-visible { outline:2px solid var(--ledger-blue); outline-offset:2px; }
+      .nb-tools .nb-primary { background:var(--ledger-ink); color:var(--ledger-canvas); border-color:transparent; font-weight:600; }
+      .nb-meta,.nb-section small { font-size:12px; color:var(--ledger-muted); overflow-wrap:anywhere; }
+      .nb-list { list-style:none; padding:0; margin:10px 0; font-size:13px; }
+      .nb-list li { display:grid; grid-template-columns: 3.7em minmax(0,1fr); gap:8px; padding:5px 0; }
+      .nb-list li span { font-size:12px; color:var(--ledger-muted); }
+      .nb-list li[data-step=inProgress] span { color:#a5ddcb; font-weight:600; }
+      .nb-list li[data-step=completed] { color:var(--ledger-muted); }
+      #nb-evidence { padding-top:12px; }
+      #console .text-artifact-tools { flex-wrap:wrap; margin-bottom:10px; }
+      #console .add-text-artifact { white-space:nowrap; border:1px solid var(--ledger-line-strong); border-radius:7px; font-size:13px; }
+      #console .text-artifact-limit { flex:1 1 175px; font-size:11px; }
+      #nb-capabilities { display:block; margin-top:6px; }
+      #nb-work > .nb-section:first-child { border-bottom:0; padding-bottom:0; }
+      .nb-meter { display:flex; gap:3px; height:4px; margin:10px 0; }
+      .nb-meter i { flex:1; border-radius:1px; background:var(--ledger-hover); }
+      .nb-meter .completed { background:#82baa7; }
+      .nb-meter .inProgress { background:var(--ledger-ink); }
+      .notebook pre,.nb-mono { font:12px/1.6 Consolas,monospace; font-variant-numeric:tabular-nums; white-space:pre-wrap; overflow-wrap:anywhere; }
+      .notebook pre { max-height:38vh; overflow:auto; padding:12px; background:var(--ledger-canvas); }
+      #nb-feedback { margin:0; padding:8px 18px; border-top:1px solid var(--ledger-line); }
+      #nb-feedback:empty, .nb-tools[hidden], .nb-section[hidden] { display:none; }
+      #nb-skills { display:flex; flex-wrap:wrap; gap:4px 14px; max-height:130px; overflow:auto; }
+      #nb-skills label { font:12px/1.7 Consolas,monospace; overflow-wrap:anywhere; }
+      #nb-search-open { justify-self:start; padding:2px 0; font-size:12px; color:var(--ledger-muted); border:none; background:none; text-decoration:underline; text-underline-offset:3px; }
+      #nb-matches button { width:100%; text-align:left; padding:10px 0; border:0; border-bottom:1px solid var(--ledger-line); }
+      @media(max-width:600px){.notebook[open]{inset:6px;width:calc(100% - 12px);height:calc(100% - 12px);max-height:none}.notebook .operator-content{padding-inline:13px}.nb-tools button{min-height:36px}}
     </style>
   </head>
   <body data-display-mode="inline" data-ledger="project-ledger" data-theme="night-shift">
@@ -1955,7 +2001,7 @@
             </div>
           </div>
         </div>
-        <div class="rail-label rail-controls"><label for="conversation-search">專案與對話</label><input id="conversation-search" type="search" placeholder="搜尋對話或專案" aria-label="搜尋對話或專案" autocomplete="off" /></div>
+        <div class="rail-label rail-controls"><label for="conversation-search">專案與對話</label><input id="conversation-search" type="search" placeholder="搜尋對話或專案" aria-label="搜尋對話或專案" autocomplete="off" /><button id="nb-search-open" class="nb-button" type="button">搜尋工作內容與封存對話</button></div>
         <nav class="project-tree" id="project-tree"></nav>
         <div class="sidebar-foot">
           <span class="presence" id="presence"></span>
@@ -1993,6 +2039,14 @@
                   <span class="text-artifact-limit">TXT / MD / LOG / JSON / YAML / DIFF，最多 8 份</span>
                 </div>
                 <div class="draft-artifacts" id="draft-artifacts"></div>
+                <div class="nb-tools">
+                  <button type="button" id="nb-load">選擇 Skills</button>
+                  <label class="nb-file">加入截圖<input type="file" id="nb-images" multiple accept="image/png,image/jpeg,image/webp" /></label>
+                  <label><input type="checkbox" id="nb-report" /> 工程報告</label>
+                </div>
+                <div id="nb-skills"></div>
+                <div class="nb-tools" id="nb-files"></div>
+                <small class="nb-meta" id="nb-capabilities"></small>
                 <div class="classification-row">
                   <label for="classification">資料分類</label>
                   <select class="composer-select" id="classification">
@@ -2055,6 +2109,43 @@
       </aside>
     </div>
 
+    <dialog class="operator-drawer notebook" id="notebook" aria-labelledby="nb-title">
+      <header class="operator-head"><strong id="nb-title">回合紀錄</strong><button type="button" id="nb-close">關閉</button></header>
+      <div class="operator-content">
+        <section id="nb-search" class="nb-section" hidden>
+          <label for="nb-q" id="nb-project">專案內搜尋</label>
+          <form id="nb-form">
+            <div class="nb-tools"><input id="nb-q" placeholder="對話、訊息或工作成果" maxlength="160" type="search" aria-label="搜尋內容"><button class="nb-primary">搜尋</button></div>
+            <div class="nb-tools"><input id="nb-date" type="date" aria-label="更新日期（台北）"><input id="nb-model" placeholder="模型 ID" aria-label="模型 ID">
+              <select id="nb-status" aria-label="工作狀態"><option value="">全部狀態</option><option value="completed">完成</option><option value="running">執行中</option><option value="failed">失敗</option><option value="interrupted">中斷</option><option value="cancelled">取消</option><option value="awaiting_approval">待核准</option></select>
+              <label><input type="checkbox" id="nb-archived"> 僅封存</label>
+            </div>
+          </form>
+          <small>搜尋此專案的 Bridge 個人與公開工作，日期以台北時間為準。</small>
+          <div id="nb-matches"></div><button class="nb-button" id="nb-next" hidden>繼續搜尋</button>
+        </section>
+        <div id="nb-work">
+          <div class="nb-section"><label for="nb-turn">工作紀錄</label><div class="nb-tools"><select id="nb-turn"></select><button id="nb-refresh">重新讀取</button></div>
+            <div id="nb-evidence"></div>
+          </div>
+          <details class="nb-section" id="nb-pending"><summary>下一回合待送</summary>
+            <small>只保存文字與目前的模型、權限。需手動送出，使用標準速度。</small>
+            <div id="nb-drafts"></div><textarea id="nb-text" maxlength="4000" placeholder="本回合完成後，再處理…" aria-label="待送工作"></textarea>
+            <div class="nb-tools"><button id="nb-save">存為待送</button></div>
+          </details>
+          <details class="nb-section" id="nb-review"><summary>程式碼審查</summary>
+            <div class="nb-tools"><select id="nb-target" aria-label="審查範圍"><option value="uncommittedChanges">未提交變更</option><option value="baseBranch">與分支比較</option><option value="commit">指定 Commit</option><option value="custom">自訂審查要求</option></select>
+            <button class="nb-primary" id="nb-start">開始唯讀審查</button></div>
+            <textarea id="nb-value" aria-label="審查目標" maxlength="4000" hidden></textarea>
+          </details>
+          <details class="nb-section"><summary>管理對話</summary>
+            <div class="nb-tools"><input id="nb-name" maxlength="120" aria-label="對話名稱"><button id="nb-rename">重新命名</button></div>
+            <div class="nb-tools"><button id="nb-pin">釘選</button><button id="nb-archive">封存</button></div>
+          </details>
+        </div>
+      </div>
+      <p id="nb-feedback" role="status"></p>
+    </dialog>
     <dialog class="operator-drawer" id="native-thread" aria-labelledby="native-title">
       <div class="artifact-head"><strong id="native-title">原生對話</strong><button id="native-close" type="button">關閉</button></div>
       <label for="native-kind">檢視內容</label>
@@ -2380,12 +2471,13 @@
           } else if (state.selectedConversation.source === "bridge") {
             state.selectedConversation = Object.assign({}, state.selectedConversation, summaryFromJob(merged));
           } else {
-            state.selectedConversation = Object.assign({}, state.selectedConversation, { bridgeJob: {id:merged.id, status:merged.status} });
+            state.selectedConversation = Object.assign({}, state.selectedConversation, { title:merged.title, bridgeJob: {id:merged.id, status:merged.status,archived:merged.archived,pinned:merged.pinned} });
           }
           upsertConversation(state.selectedConversation);
           state.selectedProjectId = merged.projectId;
           upsertRecentJob(merged);
           if (changed) {
+            resetTurnInputs();
             state.selectionGeneration += 1;
             state.catchUpStartedAt = 0;
             state.catchUpPages = 0;
@@ -2403,7 +2495,7 @@
 
         function selectNativeConversationView(thread) {
           const changed = !state.selectedJob || state.selectedJob.id !== thread.id;
-          if (changed) state.selectionGeneration += 1;
+          if (changed) { resetTurnInputs(); state.selectionGeneration += 1; }
           state.selectedJob = thread;
           state.selectedProjectId = thread.projectId;
           state.expandedProjects.add(thread.projectId);
@@ -2450,7 +2542,7 @@
             source: "bridge",
             readOnly: Boolean(job.readOnly),
             historyOnly: Boolean(job.readOnly),
-            bridgeJob: {id:job.id,status:job.status},
+            bridgeJob: {id:job.id,status:job.status,archived:job.archived,pinned:job.pinned},
             automations: [],
           };
         }
@@ -2495,7 +2587,7 @@
                 conversation.turns = conversation.turns || [];
                 conversation.turns.push(turn);
               }
-              ["status", "startedAt", "completedAt", "durationMs", "tokenUsage", "modelRouting"].forEach((key) => {
+              ["status", "startedAt", "completedAt", "durationMs", "tokenUsage", "modelRouting", "plan"].forEach((key) => {
                 if (turnPatch[key] !== undefined) turn[key] = turnPatch[key];
               });
               for (const itemPatch of turnPatch.items || []) {
@@ -2553,6 +2645,7 @@
         function startNewConversation(projectId) {
           if (state.maintenance && state.maintenance.admission === "closed") return;
           const operableProjectId = isOperableProjectId(projectId) ? projectId : firstProjectId();
+          resetTurnInputs();
           state.selectedJob = null;
           state.selectionGeneration += 1;
           state.selectedConversation = null;
@@ -2637,8 +2730,8 @@
         });
         $("#mode").addEventListener("change", renderSettingsSummary);
         $("#reviewer").addEventListener("change", renderSettingsSummary);
-        $("#model").addEventListener("change", () => { renderModelOptions(); });
-        $("#custom-model").addEventListener("input", () => { renderEffortOptions(undefined, true); });
+        $("#model").addEventListener("change", () => { renderModelOptions(); renderComposerState(); });
+        $("#custom-model").addEventListener("input", () => { renderEffortOptions(undefined, true); renderComposerState(); });
         $("#effort").addEventListener("change", renderSettingsSummary);
         $("#speed").addEventListener("change", renderSettingsSummary);
         $("#add-text-artifact").addEventListener("click", openTextEntry);
@@ -2705,6 +2798,70 @@
           try { sessionStorage.removeItem(key); } catch {}
         }
 
+        function resetTurnInputs() {
+          $("#nb-skills").replaceChildren();
+          $("#nb-images").value = "";
+          $("#nb-files").replaceChildren();
+          $("#nb-report").checked = false;
+        }
+
+        $("#nb-load").onclick = () => withBusy(async () => {
+          const projectId = state.selectedProjectId, generation = state.selectionGeneration;
+          const inventory = await callTool("codex_inventory",{projectId,kind:"skills"},{update:false});
+          if (generation !== state.selectionGeneration) return;
+          const rows = inventory.skills?.data?.items;
+          if (!rows || inventory.skills.data.errorCount) throw new Error("無法確認此專案的 Skills，請重新讀取。");
+          const names = rows.filter(s=>s.enabled).map(s=>s.name);
+          const chosen = selectedSkills();
+          $("#nb-skills").innerHTML = names.filter(n=>names.indexOf(n)===names.lastIndexOf(n)).map(n =>
+            '<label><input type="checkbox" value="'+escapeAttr(n)+'" '+(chosen.includes(n)?"checked":"")+' /> '+escapeHtml(n)+'</label>').join("") ||
+            "目前沒有可用的 Skill";
+          if (inventory.skills.truncated) $("#nb-skills").append("只列出前 100 項中的可用選項");
+        });
+        function selectedSkills() { return Array.from(document.querySelectorAll("#nb-skills input:checked"),el=>el.value); }
+        $("#nb-images").onchange = () => {
+          const files = Array.from($("#nb-images").files);
+          $("#nb-files").textContent = files.map(file=>file.name+" · "+formatBytes(file.size)).join("、");
+          if (files.length) {
+            const clear = document.createElement("button");
+            clear.type="button"; clear.textContent="移除圖片";
+            clear.onclick=()=>{ $("#nb-images").value=""; $("#nb-files").replaceChildren(); };
+            $("#nb-files").append(clear);
+          }
+        };
+        async function stageTurnInputs(dataClassification,companyAuthorizationConfirmed,active) {
+          const projectId=state.selectedProjectId, skills=selectedSkills(), report=$("#nb-report").checked;
+          const files=Array.from($("#nb-images").files);
+          if (active && (files.length || skills.length || report)) throw new Error("請等本回合結束再傳送圖片、Skills 或指定報告。");
+          if (skills.length>8 || files.length>3) throw new Error("每回合最多選擇 8 個 Skills 和 3 張圖片。");
+          if (files.length && !state.status?.models?.find(m=>m.id===selectedModelId())?.inputModalities?.includes("image"))
+            throw new Error("請先選擇已確認支援圖片的模型。");
+          const imageIds=[];
+          for (const file of files) {
+            if (!["image/png","image/jpeg","image/webp"].includes(file.type) || file.size>12000000)
+              throw new Error("圖片限 12 MB 以內的 PNG、JPEG 或 WebP。");
+            const bitmap=await createImageBitmap(file);
+            try {
+              const canvas=document.createElement("canvas");
+              let scale=Math.min(1,2048/Math.max(bitmap.width,bitmap.height));
+              let png;
+              for (let attempt=0;attempt<6;attempt++) {
+                canvas.width=Math.max(1,Math.round(bitmap.width*scale));
+                canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+                canvas.getContext("2d").drawImage(bitmap,0,0,canvas.width,canvas.height);
+                png=canvas.toDataURL("image/png").split(",")[1];
+                if (png && png.length<=1600000) break;
+                scale*=0.75;
+              }
+              if (!png || png.length>1600000) throw new Error("圖片太大，請裁切後再試。");
+              const staged=await callTool("codex_image_stage",{projectId,dataClassification,companyAuthorizationConfirmed,png},{update:false});
+              if (!staged?.id) throw new Error("圖片未完成上傳。");
+              if (!imageIds.includes(staged.id)) imageIds.push(staged.id);
+            } finally { bitmap.close(); }
+          }
+          return {...(skills.length && {skills}),...(imageIds.length && {imageIds}),...(report && {report:"engineering"})};
+        }
+
         async function sendMessage() {
           if (state.maintenance && state.maintenance.admission === "closed") throw new Error("不可接續任務：等待現有工作完成後自動重啟。草稿已保留。");
           const message = $("#message").value.trim();
@@ -2725,12 +2882,16 @@
           const preset = selectedModelPreset();
           if (!active && isCustomModelSelection() && !model) throw new Error("請輸入自訂 Model ID，或改選固定組合。");
           if (!active && !isCustomModelSelection() && !preset) throw new Error("請明確選擇一組模型／推理預設組合。");
+          const target = actionIdentity(state.selectedJob), generation = state.selectionGeneration;
+          const options = await stageTurnInputs(classification, companyAuthorizationConfirmed, active);
           const inputBundleIds = await stageDraftArtifacts(
             state.selectedProjectId,
             classification,
             companyAuthorizationConfirmed,
           );
+          if (generation !== state.selectionGeneration || target !== actionIdentity(state.selectedJob)) throw new Error("對話已變更，請重新確認。");
           const common = {
+            ...options,
             context: context,
             executionMode: $("#mode").value,
             approvalReviewer: $("#reviewer").value,
@@ -2763,7 +2924,7 @@
               ? { localThreadId: state.selectedJob.localThreadId }
               : { jobId: state.selectedJob.id };
             const args = Object.assign({}, common, conversationTarget, {message,companyAuthorizationConfirmed});
-            const receipt = await sendReceiptId(["message",conversationTarget,message,context,common.inputBundleIds]);
+            const receipt = await sendReceiptId(["message",conversationTarget,message,context,common]);
             const sent = await callTool("codex_conversation_send", {...args,clientMessageId:receipt.id});
             if (sent && sent.delivery === "unknown") throw new Error("訊息已保存在本機，原生回合仍待確認。草稿與原請求編號已保留。");
             if (sent && sent.delivery === "failed") throw new Error("原請求未能開啟回合，請查看工作結果。草稿與原請求編號已保留。");
@@ -2771,6 +2932,7 @@
           }
           $("#message").value = "";
           $("#context").value = "";
+          resetTurnInputs();
           $("#speed").value = "standard";
           renderSettingsSummary();
           $("#company-confirm-checkbox").checked = false;
@@ -2996,8 +3158,8 @@
           state.treeSignature = signature;
           $("#project-tree").innerHTML = projects.map((project) => {
             const allConversations = state.conversations
-              .filter((conversation) => conversation.projectId === project.id && matchesConversation(conversation, project, state.conversationFilter))
-              .sort((left, right) => String(right.updatedAt || right.createdAt || "").localeCompare(String(left.updatedAt || left.createdAt || "")));
+              .filter((conversation) => !conversation.bridgeJob?.archived && conversation.projectId === project.id && matchesConversation(conversation, project, state.conversationFilter))
+              .sort((left, right) => Number(!!right.bridgeJob?.pinned) - Number(!!left.bridgeJob?.pinned) || String(right.updatedAt || right.createdAt || "").localeCompare(String(left.updatedAt || left.createdAt || "")));
             if (state.conversationFilter && !allConversations.length) return "";
             const expanded = Boolean(state.conversationFilter) || state.expandedProjects.has(project.id);
             const showAll = Boolean(state.conversationFilter) || state.expandedConversationProjects.has(project.id);
@@ -3008,7 +3170,7 @@
                   return '<button class="conversation-item" type="button" title="' + escapeAttr(item.title) + '" data-conversation-id="' + escapeAttr(item.conversationId) + '" aria-current="' + String(Boolean(selected)) + '">' +
                     '<span class="conversation-dot ' + conversationDotClass(item.automationState || item.bridgeJob && item.bridgeJob.status || item.threadStatus) + '"></span>' +
                     '<span class="conversation-copy"><span class="conversation-title">' + escapeHtml(item.title) + '</span><small>' +
-                    escapeHtml(conversationRowMeta(item)) + '</small></span></button>';
+                    (item.bridgeJob?.pinned ? "已釘選 · " : "") + escapeHtml(conversationRowMeta(item)) + '</small></span></button>';
                 }).join("")
               : '<div class="empty-project">尚無對話</div>';
             const reveal = allConversations.length > 8
@@ -3116,6 +3278,7 @@
           const fields = [job.executionMode === "plan" ? "Plan · 唯讀" : "Agent · 可修改",
             job.approvalReviewer === "auto_review" ? "自動審核" : "每次詢問", requestedSelectionLabel(job),
             "Controller " + controllerLabel(state.status && state.status.controller)];
+          if (!routing || routing.turnId !== job.turnId || !routing.executedModel) fields.push("本回合實際模型未確認");
           if (job.speed) fields.push("請求速度 " + (job.speed === "fast" ? "Fast" : "Standard"));
           if (routing && routing.executedModel) fields.push((routing.turnId && job.turnId && routing.turnId !== job.turnId ? "前次回合實際 " : "實際 ") + routing.executedModel + "（轉送自 " + routing.fromModel + "）");
           return fields.map((text) => '<span>' + escapeHtml(text) + '</span>').join("") + tokenSummary(job.conversation && job.conversation.tokenUsage);
@@ -3127,18 +3290,19 @@
 
         function directActionEligible(job) {
           if (state.maintenance && state.maintenance.admission === "closed") return false;
-          return Boolean(job && job.directActionHistoryEligible === true && job.source !== "local" && !job.readOnly &&
+          return Boolean(job && !job.archived && job.directActionHistoryEligible === true && job.source !== "local" && !job.readOnly &&
             job.threadId && job.turnId && terminal.has(job.status) && isOperableProjectId(job.projectId) &&
             ["idle", "notLoaded"].includes(job.conversation && job.conversation.status) &&
             !(job.approvals || []).some((approval) => approval.state === "pending") &&
             !state.actionRequests.has(actionIdentity(job)) && !state.busy);
         }
 
-        function runThreadAction(kind) {
+        function runThreadAction(kind, target) {
           const job = state.selectedJob;
           if (!["review", "compact"].includes(kind) || !directActionEligible(job)) return;
           const identity = actionIdentity(job);
           const args = { jobId: job.id, expectedThreadId: job.threadId, expectedTurnId: job.turnId, requestId: makeId() };
+          if (target) args.target = target;
           const generation = state.selectionGeneration;
           // Keep the exact receipt after ambiguous delivery; never auto-retry with a new id.
           state.actionRequests.set(identity, args);
@@ -3155,6 +3319,200 @@
                 schedulePoll();
               }
             }
+          });
+        }
+
+        let notebookIdentity="", notebookVersion=0, searchOffset=null, searchArgs;
+        const workspaceReceipts=new Map();
+        const nb=$("#notebook");
+        const feedback=text=>{ $("#nb-feedback").textContent=text; };
+        function nbTask(run) {
+          const version=++notebookVersion;
+          feedback("讀取中…");
+          return Promise.resolve().then(()=>run(()=>nb.open && version===notebookVersion))
+            .catch(e=>{if (version===notebookVersion) feedback(e.message || "無法讀取，請再試一次。");});
+        }
+        $("#nb-close").onclick=()=>nb.close();
+        nb.onclose=()=>{ notebookVersion++; notebookIdentity=""; };
+        $("#workstream").addEventListener("click",event=>{
+          const note=event.target.closest("[data-turn-note]");
+          if (note) openNotebook(note.dataset.turnNote);
+        });
+        function showNotebook(search) {
+          $("#nb-work").hidden=search;
+          $("#nb-search").hidden=!search;
+          $("#nb-title").textContent=search?"搜尋專案工作":"回合紀錄與交接";
+          feedback("");
+          nb.showModal();
+          nb.querySelector(".operator-content").scrollTop=0;
+        }
+        function openNotebook(turnId,review=false) {
+          const job=state.selectedJob;
+          $("#chat-actions .more")?.removeAttribute("open");
+          if (!job?.threadId || !job.turnId || !job.directActionHistoryEligible) return;
+          notebookIdentity=actionIdentity(job);
+          const turns=job.conversation?.turns||[];
+          const options=turns.map((t,i)=>new Option("回合 "+(i+1)+" · "+projectionStatusLabel(t.status),t.turnId));
+          if (!options.some(o=>o.value===job.turnId)) options.push(new Option("目前回合",job.turnId));
+          $("#nb-turn").replaceChildren(...options.reverse());
+          $("#nb-turn").value=turnId||job.turnId;
+          $("#nb-review").hidden=!directActionEligible(job);
+          $("#nb-review").open=review;
+          $("#nb-pending").hidden=!!job.archived;
+          $("#nb-pending").open=!review && (!terminal.has(job.status)||!!job.pendingCount);
+          $("#nb-text").value="";
+          $("#nb-target").value="uncommittedChanges"; $("#nb-target").onchange();
+          $("#nb-name").value=job.title;
+          $("#nb-pin").textContent=job.pinned?"取消釘選":"釘選";
+          $("#nb-archive").textContent=job.archived?"取消封存":"封存";
+          $("#nb-archive").disabled=!terminal.has(job.status)||!!job.pendingCount;
+          $("#nb-rename").disabled=!terminal.has(job.status)||!!job.archived;
+          showNotebook(false);
+          loadEvidence().then(()=>{if(review && nb.open) $("#nb-review").scrollIntoView({block:"center"});});
+        }
+        function loadEvidence() {
+          const job=state.selectedJob,turnId=$("#nb-turn").value;
+          $("#nb-evidence").replaceChildren();
+          $("#nb-drafts").replaceChildren();
+          return nbTask(async current=>{
+            const data=await callTool("codex_workspace_read",{jobId:job.id,turnId},{update:false});
+            if (!current() || notebookIdentity!==actionIdentity(state.selectedJob)) return;
+            if (data.turnId!==turnId || data.threadId!==job.threadId) throw new Error("回合已變更，請重新讀取。");
+            const request=data.request||{}, cap=state.status?.models?.find(m=>m.id===request.model);
+            const format=value=>escapeHtml(value || "未確認");
+            $("#nb-evidence").innerHTML=renderStepList(data.plan)+
+              '<p class="nb-meta">指定 '+format(request.model)+' · '+format(request.effort)+' · '+format(request.speed)+
+              '　'+(cap?"原生已列出":"清單未確認")+'</p><p class="nb-meta">實際 '+format(data.executedModel)+
+              (data.routing?.fromModel?" · 轉送自 "+format(data.routing.fromModel):"")+'</p>'+
+              (request.skills?.length?'<p>Skills　'+escapeHtml(request.skills.join("、"))+'</p>':"")+
+              (request.imageIds?.length?'<p>圖片　'+request.imageIds.length+' 張</p>':"")+
+              (request.action?'<p class="nb-mono">'+escapeHtml(JSON.stringify(request.action))+'</p>':"")+
+              tokenSummary(data.usage)+
+              '<p class="nb-meta">上次壓縮　'+(data.lastCompact?escapeHtml(new Date(data.lastCompact).toLocaleString("zh-TW")):"無紀錄")+'</p>'+
+              '<details class="nb-section"><summary>指令、修改與成果</summary>'+
+              '<pre>'+escapeHtml((data.commands||[]).map(c=>(c.exitCode??"?")+"  "+c.command).join("\n")+"\n"+(data.changes||[]).join("\n"))+'</pre>'+
+              (data.report?'<p>工程報告 · '+(data.report.state==="model_report"?"模型自述，請核對指令與收據":"格式不符或無回覆")+'</p>':"")+
+              '<pre>'+escapeHtml(data.report?.data?JSON.stringify(data.report.data,null,2):data.result?.output||data.result?.message||"尚無結果")+'</pre></details>'+
+              (data.diff?'<details class="nb-section"><summary>Diff'+(data.diff.truncated?"（已截斷）":"")+'</summary><pre id="nb-patch">'+escapeHtml(data.diff.text)+'</pre><button class="nb-button" id="nb-more">繼續讀取</button></details>':'<p class="nb-meta">沒有此回合的 Diff 紀錄</p>')+
+              '<details class="nb-section"><summary>交接摘要</summary><textarea id="nb-handoff" aria-label="可編輯的交接摘要"></textarea>'+
+              '<div class="nb-tools"><button id="nb-inherit">帶到同專案新對話</button></div><small>只帶入背景，請檢查內容後再送出。</small></details>';
+            $("#nb-handoff").value=data.handoff||"";
+            $("#nb-inherit").onclick=()=>{
+              if ($("#message").value || $("#context").value || state.draftArtifacts.length || selectedSkills().length || $("#nb-images").files.length || $("#nb-report").checked)
+                return feedback("輸入區還有草稿，請先保留或清空。");
+              const context=$("#nb-handoff").value;
+              nb.close(); startNewConversation(job.projectId);
+              $("#message").value=""; $("#context").value=context; $("#context-panel").open=true;
+              $("#mode").value="plan"; renderComposerState(); $("#message").focus();
+            };
+            if (data.diff) {
+              const more=$("#nb-more");
+              let offset=data.diff.nextOffset;
+              more.hidden=offset==null;
+              more.onclick=()=>nbTask(async valid=>{
+                const next=await callTool("codex_workspace_read",{jobId:job.id,turnId,offset},{update:false});
+                if (!valid()) return;
+                if (next.diff?.sha256!==data.diff.sha256 || next.diff.offset!==offset) throw new Error("Diff 已更新，請重新讀取。");
+                $("#nb-patch").textContent+=next.diff.text;
+                offset=next.diff.nextOffset; more.hidden=offset==null; feedback("");
+              });
+            }
+            for (const d of data.pending||[]) {
+              const row=document.createElement("div");
+              const stale=d.turnId!==job.turnId;
+              row.innerHTML='<p>'+escapeHtml(d.text)+'</p><small>'+escapeHtml([d.model,d.effort,d.executionMode,d.approvalReviewer,d.dataClassification].join(" · "))+
+                (stale?' · 回合已變更，請重新建立':'')+'</small><div class="nb-tools"><button>送出下一回合</button><button>移除</button></div>';
+              const [send,remove]=row.querySelectorAll("button");
+              send.disabled=stale||!terminal.has(job.status);
+              send.onclick=()=>changeWorkspace({kind:"send",id:d.id});
+              remove.onclick=()=>changeWorkspace({kind:"remove",id:d.id});
+              $("#nb-drafts").append(row);
+            }
+            feedback("");
+          });
+        }
+        $("#nb-turn").onchange=()=>loadEvidence();
+        $("#nb-refresh").onclick=()=>loadEvidence();
+        $("#nb-target").onchange=()=>{
+          const placeholder={baseBranch:"例如 main",commit:"Commit SHA",custom:"輸入審查重點"}[$("#nb-target").value];
+          $("#nb-value").hidden=!placeholder; $("#nb-value").value=""; $("#nb-value").placeholder=placeholder||"";
+        };
+        $("#nb-start").onclick=()=>{
+          const type=$("#nb-target").value,value=$("#nb-value").value.trim();
+          const key={baseBranch:"branch",commit:"sha",custom:"instructions"}[type];
+          if (key && !value) return feedback("請填寫審查目標。");
+          if (type==="commit" && !/^[a-f0-9]{7,64}$/i.test(value)) return feedback("請填寫有效的 Commit SHA。");
+          if (!directActionEligible(state.selectedJob) || actionIdentity(state.selectedJob)!==notebookIdentity) return feedback("目前回合無法審查。");
+          nb.close(); runThreadAction("review",key?{type,[key]:value}:{type});
+        };
+        $("#nb-save").onclick=()=>{
+          const text=$("#nb-text").value.trim();
+          if (!text) return feedback("請先輸入待送工作。");
+          changeWorkspace({kind:"save",text});
+        };
+        $("#nb-pin").onclick=()=>changeWorkspace({kind:"pin",pinned:!state.selectedJob.pinned});
+        $("#nb-archive").onclick=()=>changeWorkspace({kind:state.selectedJob.archived?"unarchive":"archive"});
+        $("#nb-rename").onclick=()=>changeWorkspace({kind:"rename",name:$("#nb-name").value.trim()});
+        async function changeWorkspace(operation) {
+          const job=state.selectedJob;
+          if (actionIdentity(job)!==notebookIdentity || nb.dataset.saving) return;
+          const key=JSON.stringify([notebookIdentity,operation]);
+          if (!workspaceReceipts.has(key)) workspaceReceipts.set(key,makeId());
+          const requestId=workspaceReceipts.get(key);
+          nb.dataset.saving="true";
+          try {
+            const pending=["save","remove","send"].includes(operation.kind);
+            const receipt=await callTool(pending?"codex_pending_message":"codex_thread_manage",{
+              jobId:job.id,threadId:job.threadId,expectedTurnId:job.turnId,requestId,operation
+            },{update:false});
+            if (!receipt.accepted && receipt.delivery!=="duplicate") throw new Error("結果未確認，請重新讀取原工作。");
+            workspaceReceipts.delete(key);
+            if (!nb.open || notebookIdentity!==actionIdentity(job)) return;
+            nb.close();
+            await callTool("codex_job_get",{jobId:job.id});
+            await refreshConversationRegistry();
+            showNotice(operation.kind==="send"?"已受理，請查看執行進度。":"對話已更新。");
+          } catch(e) { feedback(e.message); }
+          finally { delete nb.dataset.saving; }
+        }
+
+        $("#nb-search-open").onclick=()=>{
+          notebookIdentity="";
+          $("#nb-project").textContent="專案　"+(state.selectedJob?.projectName||state.selectedProjectId);
+          $("#nb-q").value=$("#conversation-search").value;
+          $("#nb-matches").replaceChildren();
+          $("#nb-next").hidden=true;
+          showNotebook(true);
+          $("#nb-q").focus();
+        };
+        $("#nb-form").onsubmit=event=>{
+          event.preventDefault();
+          searchArgs={projectId:state.selectedProjectId, query:$("#nb-q").value.trim(), date:$("#nb-date").value||undefined,
+            model:$("#nb-model").value.trim()||undefined,status:$("#nb-status").value||undefined,
+            archived:$("#nb-archived").checked||undefined};
+          $("#nb-matches").replaceChildren();
+          searchPage(0);
+        };
+        $("#nb-next").onclick=()=>searchPage(searchOffset);
+        function searchPage(offset) {
+          $("#nb-next").hidden=true;
+          return nbTask(async valid=>{
+            const data=await callTool("codex_workspace_read",{...searchArgs,offset},{update:false});
+            if (!valid()) return;
+            for (const hit of data.matches) {
+              const b=document.createElement("button");
+              b.type="button"; b.className="nb-button";
+              b.innerHTML=escapeHtml(hit.title)+'<br><small>'+escapeHtml([hit.archived?"已封存":"",statusLabel(hit.status),formatTime(hit.updatedAt),hit.model].filter(Boolean).join(" · "))+
+                '</small>'+hit.snippets.map(m=>'<p>'+escapeHtml(m.snippet)+'</p>').join("");
+              b.onclick=()=>withBusy(async()=>{
+                nb.close();
+                await callTool("codex_job_get",{jobId:hit.jobId});
+                state.railOverlayOpen=false; syncWorkspacePanels();
+              });
+              $("#nb-matches").append(b);
+            }
+            searchOffset=data.nextOffset; $("#nb-next").hidden=searchOffset==null;
+            feedback("找到 "+$("#nb-matches").childElementCount+" 筆"+(searchOffset==null?"":" · 尚有工作可搜尋"));
           });
         }
 
@@ -3425,7 +3783,23 @@
             ps.executionPolicy && ps.executionPolicy.NORMAL === "PER_REQUEST_LOCAL_CONFIRMATION" && ps.executionPolicy.ADMIN === "OFF" &&
             ps.normalExecution && ps.normalExecution.configured === true && ps.normalExecution.currentHostVerified === false &&
             ps.normalExecution.consent === "WINDOWS_LOCAL_HOST_EACH_REQUEST";
-          const psRows = statusRows([
+          const native = ps?.nativeTransport;
+          const directNormal = ps && !ps.unavailable && ps.enabled === true && ps.deployment === "AUTHENTICATED_DIRECT_REQUEST_REQUIRED" &&
+            ps.protectedHost === "UNVERIFIED" && ps.NORMAL === ps.deployment && ps.ADMIN === "BLOCKED_AWAITING_LOCAL_UAC" &&
+            ps.executionPolicy?.NORMAL === "AUTHENTICATED_DIRECT_REQUEST" && ps.executionPolicy.ADMIN === "OFF" &&
+            ps.normalExecution?.configured === true && ps.normalExecution.currentHostVerified === false &&
+            ps.normalExecution.consent === ps.executionPolicy.NORMAL && native?.closed === false &&
+            native.available === true && ["daily", "installed"].includes(ps.hostDeployment?.mode);
+          const checkedAt = typeof native?.observedAt === "string" ? formatTime(native.observedAt) : "";
+          const lastCheck = native?.observation !== "CACHED_PREFLIGHT_ONLY" || native.provesCurrentReadiness !== false ? "未知"
+            : native.code === "NOT_CHECKED" ? "尚未檢查"
+            : native.checkState === "SUCCEEDED" && native.code === "HOST_READY" && checkedAt ? "通過 · " + checkedAt
+            : native.checkState === "FAILED" ? "未通過" : native.checkState === "BUSY" ? "忙碌中" : "未知";
+          const psRows = directNormal ? statusRows([
+            ["連線方式", ps.hostDeployment.mode === "daily" ? "獨立 Control Center" : "已安裝的 Windows Host"],
+            ["上次 Host 檢查", lastCheck],
+            ["執行條件", "每筆請求均須通過身分驗證"],
+          ]) : statusRows([
             ["狀態來源 · codex_powershell_status", localNormal ? "已載入本機確認入口；目前 Host 身分仍須每次 Native IPC 驗證" : disabled ? "Source 固定宣告；非 Live OS／Host attestation" : unavailable(ps)],
             ["App-only 審核準備", gates.appOnlyReview === "NATIVE_CODEX_ONLY" ? "僅既有 Codex 核准介面有 App-only 隔離；PowerShell 審核未提供" : "UNVERIFIED"],
             ["密碼秘密通道", "UNVERIFIED；App-only 可見性不證明密碼端到端安全"],
@@ -3448,8 +3822,9 @@
             ...(observed && diagnostics.truncated ? [["證據範圍", "已縮限，非完整清單"]] : []),
           ]);
           const executionDisabled = disabled && ps.deployment === "EXECUTION_DISABLED";
-          const psHeading = localNormal ? "NORMAL 每筆本機確認 · ADMIN OFF" : executionDisabled ? "EXECUTION_DISABLED · NORMAL/ADMIN OFF" : "NOT_DEPLOYED · NORMAL/ADMIN OFF";
-          const psDescription = localNormal ? "請由對話送交既有 Request；Windows Host 會顯示完整指令，只有本人逐筆確認後才執行。此面板只讀，不代表當前 Host 可用或已有授權。" : executionDisabled
+          const psHeading = directNormal ? "DIRECT NORMAL 已配置 · ADMIN OFF" : localNormal ? "NORMAL 每筆本機確認 · ADMIN OFF" : executionDisabled ? "EXECUTION_DISABLED · NORMAL/ADMIN OFF" : disabled ? "NOT_DEPLOYED · NORMAL/ADMIN OFF" : "PowerShell 狀態未確認";
+          const psDescription = directNormal ? "此頁只讀。開啟面板不會檢查 Host 或執行指令。"
+            : localNormal ? "請由對話送交既有 Request；Windows Host 會顯示完整指令，只有本人逐筆確認後才執行。此面板只讀，不代表當前 Host 可用或已有授權。" : !disabled ? unavailable(ps) : executionDisabled
             ? "本區僅為停用執行功能的唯讀準備度預覽，不可執行；不收集密碼、不建立請求或授權。"
             : "本區僅為未部署功能的唯讀準備度預覽，不可執行；不收集密碼、不建立請求或授權。";
           const html = '<h2>PowerShell 審核／Windows Host 準備度</h2>' +
@@ -3551,6 +3926,16 @@
             formatDuration(turn.durationMs), turn.tokenUsage ? "最近 " + metric(turn.tokenUsage.last && turn.tokenUsage.last.totalTokens) + " tokens" : ""].filter(Boolean).join(" · ");
         }
 
+        function renderStepList(plan) {
+          if (!plan?.steps?.length) return "";
+          const steps=plan.steps, done=steps.filter(s=>s.status==="completed").length;
+          const labels={completed:"已完成",inProgress:"進行中",pending:"待處理"};
+          return '<div class="nb-meta">計畫 · '+done+' / '+steps.length+(plan.truncated?"（部分）":"")+'</div>'+
+            '<div class="nb-meter" aria-hidden="true">'+steps.map(s=>'<i class="'+escapeAttr(s.status)+'"></i>').join("")+'</div>'+
+            (plan.explanation ? '<p>'+escapeHtml(plan.explanation)+'</p>' : "")+
+            '<ol class="nb-list">'+steps.map(s=>'<li data-step="'+escapeAttr(s.status)+'"><span>'+escapeHtml(labels[s.status]||"未知")+'</span>'+escapeHtml(s.step)+'</li>').join("")+'</ol>';
+        }
+
         function renderTurnWorkstream(turn, index, job = {}, turns = [turn]) {
           const technical = (turn.items || []).filter(isTechnicalItem);
           const presentation = turnFailurePresentation(turn, job, turns);
@@ -3559,6 +3944,8 @@
           const key = "work-turn:" + turn.turnId;
           const renderItem = (item) => renderConversationItem(item, null, "work:" + turn.turnId + ":" + item.id, presentation.get(item.id));
           return '<section class="turn-work"><div class="turn-work-head"><strong>回合 ' + (index + 1) + '</strong><span>' + escapeHtml(projectionStatusLabel(turn.status)) + '</span></div><p>' + escapeHtml(turnWorkSummary(turn, presentation)) + '</p>' +
+            renderStepList(turn.plan) +
+            (job.directActionHistoryEligible ? '<button type="button" class="nb-button" data-turn-note="' + escapeAttr(turn.turnId) + '">回合成果與交接</button>' : "") +
             blocking.map(renderItem).join("") +
             (details.length ? '<details class="turn-technical" data-timeline-key="' + escapeAttr(key) + '"><summary aria-label="展開此回合技術活動">技術活動 · ' + details.length + '</summary>' + details.map(renderItem).join("") + '</details>' : "") + '</section>';
         }
@@ -3667,6 +4054,8 @@
         function renderHeader() {
           const job = state.selectedJob;
           const project = currentProject();
+          const plan=job?.conversation?.turns?.find(t=>t.turnId===job.turnId)?.plan;
+          const progress=plan?.steps?.length ? " · 計畫 "+plan.steps.filter(s=>s.status==="completed").length+"/"+plan.steps.length+(plan.truncated?"（部分）":"") : "";
           const delivery = job?.conversationDelivery;
           const syncLabel = delivery?.flushFailed ? "儲存失敗" : delivery?.pending ? "等待寫入" :
             delivery?.lag ? "正在同步" : job?.status === "running" && job.conversation?.status === "idle" ? "原生對話閒置" :
@@ -3674,7 +4063,7 @@
               job.conversation.turns.at(-1).items.at(-1).isStreaming ? "原生推理進行中" :
             job?.status === "running" ? "等待新的通知" : "";
           const signature = JSON.stringify(job
-            ? [job.id, job.title, job.status, syncLabel, job.resultScope, job.hasDiff, job.hasResult, (job.artifacts || []).map((item) => [item.id, item.sha256]), state.cancelArmedUntil > Date.now(), state.displayMode,
+            ? [job.id, job.title, job.status, job.turnId, job.archived, job.pendingCount, progress, syncLabel, job.resultScope, job.hasDiff, job.hasResult, (job.artifacts || []).map((item) => [item.id, item.sha256]), state.cancelArmedUntil > Date.now(), state.displayMode,
               job.executionMode, job.approvalReviewer, job.model, job.effort, job.speed, job.selectionRecorded, job.modelSource, job.effortSource, job.conversation && [job.conversation.tokenUsage, job.conversation.modelRouting], directActionEligible(job), state.status && state.status.controller]
             : ["new", state.selectedProjectId, state.displayMode]);
           if (signature === state.headerSignature) { syncWorkspacePanels(); return; }
@@ -3683,7 +4072,7 @@
           $("#chat-subtitle").textContent = job
             ? (project && project.name || job.projectName) + (job.source === "local"
               ? (job.readOnly ? " · 本機歷史 · 受保護" : " · 本機歷史 · 可續作") + " · " + statusLabel(job.status)
-              : " · " + statusLabel(job.status) + (syncLabel ? " · " + syncLabel : "") + (job.resultScope === "previous_turn" ? " · 上回合已有結果" : ""))
+              : " · " + statusLabel(job.status) + (syncLabel ? " · " + syncLabel : "") + progress + (job.archived?" · 已封存":"") + (job.pendingCount?" · 待送 "+job.pendingCount:"") + (job.resultScope === "previous_turn" ? " · 上回合已有結果" : ""))
             : (project ? project.name + " · 新對話" : "選擇專案後開始");
           const active = job && !terminal.has(job.status);
           if ($("#native-thread").open && nativePage.identity !== actionIdentity(job)) $("#native-thread").close();
@@ -3709,11 +4098,14 @@
               '<button type="button" data-artifact="request">查看工作包</button>' +
               '<button type="button" data-artifact="response" ' + (job.artifacts && job.artifacts.some((item) => item.id === "response") ? "" : "disabled") + '>查看回覆</button>' +
               '<button type="button" data-artifact="diff" ' + (job.hasDiff ? "" : "disabled") + '>查看 Diff</button>' +
+              (job.threadId && job.turnId && job.directActionHistoryEligible ? '<button type="button" id="nb-open">回合紀錄、交接與待送</button>' : "") +
               (job.threadId ? '<button type="button" id="open-native-thread">目標、佇列與對話搜尋</button>' : "") +
-              (directActionEligible(job) ? '<button type="button" data-thread-action="review">審查未提交變更</button><button type="button" data-thread-action="compact">壓縮對話</button>' : "") +
+              (directActionEligible(job) ? '<button type="button" data-thread-action="review">選擇審查範圍</button><button type="button" data-thread-action="compact">壓縮對話</button>' : "") +
               '</div></details>');
           }
           $("#chat-actions").innerHTML = actions.join("");
+          if ($("#notebook").open && notebookIdentity && notebookIdentity !== actionIdentity(job)) $("#notebook").close();
+          if ($("#nb-open")) $("#nb-open").onclick = () => openNotebook();
           const nativeToggle = $("#open-native-thread");
           if (nativeToggle) nativeToggle.addEventListener("click", openNativeThread);
           const displayToggle = $("#toggle-display");
@@ -3731,7 +4123,7 @@
             operator.setAttribute("aria-expanded", String($("#operator-drawer").open));
             operator.addEventListener("click", openOperatorStatus);
           }
-          document.querySelectorAll("[data-thread-action]").forEach((button) => button.addEventListener("click", () => runThreadAction(button.dataset.threadAction)));
+          document.querySelectorAll("[data-thread-action]").forEach((button) => button.addEventListener("click", () => button.dataset.threadAction === "review" ? openNotebook(undefined, true) : runThreadAction(button.dataset.threadAction)));
           document.querySelectorAll("[data-artifact]").forEach((button) => button.addEventListener("click", () => loadArtifact(button.dataset.artifact)));
           syncWorkspacePanels();
         }
@@ -4521,7 +4913,12 @@
         function renderComposerState() {
           const job = state.selectedJob;
           const active = job && !terminal.has(job.status);
-          const readOnly = Boolean(job && job.readOnly);
+          const readOnly = Boolean(job && (job.readOnly || job.archived));
+          const model = state.status?.models?.find(m => m.id === selectedModelId());
+          $("#nb-capabilities").textContent = active ? "Skills、圖片與報告可在新回合使用。" : !model ? "模型能力尚未確認" :
+            [model.displayName, "輸入 " + (model.inputModalities?.join(" / ") || "未確認"),
+              "速度 " + (model.serviceTiers?.join(" / ") || "未確認"), model.modelSpecialty, model.multiAgentVersion && "多代理 " + model.multiAgentVersion, model.upgrade && "升級 " + model.upgrade].filter(Boolean).join(" · ");
+          document.querySelectorAll("#nb-report,#nb-load,#nb-images,#nb-skills input").forEach(el => {el.disabled=!!(active || readOnly || state.busy);});
           const hasProject = isOperableProjectId(state.selectedProjectId);
           const maintenance = state.maintenance;
           const draining = Boolean(maintenance && maintenance.admission === "closed");

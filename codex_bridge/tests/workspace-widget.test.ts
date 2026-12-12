@@ -8,16 +8,17 @@ const html = readFileSync(new URL("../../web/codex-console.html", import.meta.ur
 const script = html.match(/<script>([\s\S]*?)<\/script>/)![1]!;
 const terminal = new Set(["completed", "failed", "interrupted", "cancelled", "declined"]);
 function fixture(names: string[], context: Record<string, any> = {}) {
-  if (names.includes("sendMessage")) names = [...names,"sendReceiptId","finishSend"];
+  if (names.includes("sendMessage")) names = [...names,"sendReceiptId","finishSend","actionIdentity","stageTurnInputs","selectedSkills","resetTurnInputs"];
+  if (names.includes("renderTurnWorkstream")) names = [...names,"renderStepList"];
   const functions = names.map((name) => {
     const start = script.search(new RegExp(`        (?:async )?function ${name}\\(`));
     assert.ok(start >= 0, name);
     const rest = script.slice(start + 1);
-    const next = rest.search(/\n        (?:(?:async )?function |document\.addEventListener|bridgeReady\.then|\$\()/);
+    const next = rest.search(/\n        (?:(?:async )?function |(?:let|const) \w+\s*=|document\.addEventListener|bridgeReady\.then|\$\()/);
     assert.ok(next >= 0, name);
     return script.slice(start, start + 1 + next);
   }).join("\n");
-  const scope: Record<string, any> = { terminal, URL, pendingSends:new Map(), sha256Text:async (text:string) => text, ...context };
+  const scope: Record<string, any> = { terminal, URL, document:{querySelectorAll:()=>[]}, pendingSends:new Map(), sha256Text:async (text:string) => text, ...context };
   new Script(functions + "\nglobalThis.api = { " + names.join(",") + " };").runInNewContext(scope);
   return { api: scope.api, scope };
 }
@@ -49,7 +50,7 @@ function modelSelectFixture() {
 
 function modelWidgetFixture() {
   const nodes: Record<string, any> = { "#model": modelSelectFixture(), "#effort": modelSelectFixture() };
-  const $ = (id: string): any => nodes[id] ??= { value: "", hidden: false, disabled: false, classList: { toggle() {} }, setAttribute() {} };
+  const $ = (id: string): any => nodes[id] ??= { files:[], replaceChildren(){}, value: "", hidden: false, disabled: false, classList: { toggle() {} }, setAttribute() {} };
   $("#mode").value = "plan"; $("#reviewer").value = "auto_review"; $("#speed").value = "standard";
   $("#classification").value = "personal";
   const state: any = { selectedProjectId: "omi", selectedJob: null, draftArtifacts: [], expandedProjects: new Set(), status: { modelPresets: modelPresetCatalog([]), models: [
@@ -67,6 +68,14 @@ function modelWidgetFixture() {
   api.renderModelOptions();
   return { api, scope, state, $, calls };
 }
+
+test("turn plan renders real counts and escapes step content",()=>{
+  const {api}=fixture(["renderStepList","escapeHtml","escapeAttr"]);
+  const markup=api.renderStepList({steps:[{step:"OK",status:"completed"},{step:"<unsafe>",status:"inProgress"}]});
+  assert.match(markup,/1 \/ 2/);
+  assert.match(markup,/&lt;unsafe&gt;/);
+  assert.doesNotMatch(markup,/<unsafe>/);
+});
 
 test("custom model input survives dynamic options, status refresh, selection reload and effort changes", () => {
   const { api, state, $ } = modelWidgetFixture();
@@ -242,7 +251,7 @@ test("composer settings keep Agent/Plan and reviewer visible without duplicating
 
 test("widget sends manual speed for new turns, resets after success, and omits it for steer", async () => {
   const nodes: any = {};
-  const $ = (id: string) => nodes[id] ??= { value: "", selectedOptions: [], checked: false, open: false, classList: { toggle() {} }, setAttribute() {} };
+  const $ = (id: string) => nodes[id] ??= { files:[], replaceChildren(){}, value: "", selectedOptions: [], checked: false, open: false, classList: { toggle() {} }, setAttribute() {} };
   $("#message").value = "Inspect"; $("#mode").value = "plan"; $("#reviewer").value = "auto_review";
   $("#classification").value = "personal"; $("#speed").value = "fast";
   const state: any = { selectedProjectId: "omi", selectedJob: null, draftArtifacts: [], status: { modelPresets: modelPresetCatalog([]) } };

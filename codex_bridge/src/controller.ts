@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
+import { nativeInput, parseReport, publicEvidence, reviewTarget } from "./turn-workspace.js";
+import type { ReviewTarget, PendingMessage } from "./types.js";
 import { prepareResumedThread } from "./resume-thread.js";
 import { DirectOperationError } from "./direct-operation-error.js";
 import { ControlPlaneReader, nativeSourceKinds, type ThreadPageKind } from "./control-plane.js";
@@ -398,6 +400,11 @@ export class CodexBridgeController {
         return [{
           id,
           displayName: stringValue(value.displayName) ?? id,
+          ...(Array.isArray(value.inputModalities) && {inputModalities:value.inputModalities.filter((m):m is string=>typeof m==="string")}),
+          ...(Array.isArray(value.serviceTiers) && {serviceTiers:value.serviceTiers.flatMap(t=>isObject(t) && typeof t.id==="string" ? [t.id] : [])}),
+          modelSpecialty: stringValue(value.modelSpecialty),
+          multiAgentVersion: stringValue(value.multiAgentVersion),
+          upgrade: stringValue(value.upgrade),
           isDefault: value.isDefault === true,
           defaultReasoningEffort: isReasoningEffort(defaultReasoningEffort) ? defaultReasoningEffort : undefined,
           supportedReasoningEfforts,
@@ -661,6 +668,8 @@ export class CodexBridgeController {
         return { record: job, accepted: false, delivery: await this.store.nativeMessageDelivery(job.id, input.clientMessageId) };
       }
       if (job.nativeRequest || job.restartInterruptedTurnId) throw new Error("NATIVE_DELIVERY_PENDING_READBACK");
+      if (job.archived) throw new Error("THREAD_ARCHIVED");
+      if (active && (input.skills?.length || input.imageIds?.length || input.report)) throw new Error("NEW_TURN_OPTIONS_ONLY");
       if (!active && !isTerminal(job.status)) {
         throw new Error("Wait for the current conversation turn to start before sending another message.");
       }
@@ -794,15 +803,125 @@ export class CodexBridgeController {
     return {...await this.controlPlane.threadPage(input.threadId,input.kind,input.cursor,input.searchTerm),source:"native"};
   }
 
+  async workspaceSearch(input:{projectId:string; query:string; offset:number; model?:string; status?:string; date?:string; archived?:boolean}) {
+    const project = this.requireDirectProject(input.projectId);
+    await this.assertProjectStillOperable(project);
+    const rows = this.store.inventory().filter(row=>row.projectId===input.projectId &&
+      (!input.model || row.model===input.model) && (!input.status || row.status===input.status) &&
+      (!input.date || new Date(new Date(row.updatedAt).getTime()+28800000).toISOString().startsWith(input.date)) &&
+      (input.archived===undefined || !!row.archived===input.archived));
+    const matches: Array<Record<string,unknown>> = [];
+    for (const row of rows.slice(input.offset,input.offset+15)) {
+      await this.withJobLock(row.id,async()=>{
+        const job = requireJob(this.store,row.id);
+        if (job.idempotencyKey.startsWith("local-thread:") || comparablePath(project.path)!==comparablePath(job.project.path) ||
+            await this.store.hasCompanyHistory(row.id)) return;
+        const snippets = input.query ? await this.store.searchMessages(row.id,input.query) : [];
+        if (snippets.length || (row.title+" "+row.objective).toLowerCase().includes(input.query.toLowerCase()))
+          matches.push({jobId:row.id,title:row.title,threadId:row.threadId,turnId:row.turnId,status:row.status,
+            updatedAt:row.updatedAt,model:row.model,archived:!!row.archived,pinned:!!row.pinned,snippets});
+      });
+    }
+    return publicEvidence({matches,nextOffset:input.offset+15<rows.length ? input.offset+15 : null});
+  }
+
+  async workspaceRead(jobId:string, turnId?:string, offset=0) {
+    return this.withJobLock(jobId,async () => {
+      const job=requireJob(this.store,jobId);
+      await this.assertDirectJob(job,false);
+      await this.assertProjectStillOperable(job.project);
+      const id=turnId ?? job.turnId;
+      if (!id) throw new Error("TURN_NOT_AVAILABLE");
+      const evidence=await this.store.turnEvidence(jobId,id,offset);
+      const report=evidence.request?.report ? parseReport(evidence.result?.output) : undefined;
+      const pending=job.pendingMessages ?? [];
+      const handoff=[
+        "工程交接（歷史資料，後續操作須依本次指示）",
+        "目標　"+job.workPackage.objective,
+        ...job.workPackage.constraints.map(x=>"限制　"+x),
+        ...job.workPackage.acceptanceCriteria.map(x=>"驗收　"+x),
+        ...evidence.recentHistory.map(t=>"前回合 "+t.turnId+" · "+t.status+"　"+(t.question??"")+"　"+(t.conclusion??"")),
+        "回合　"+id+" · "+(evidence.status ?? "狀態未知"),
+        ...(evidence.message ? ["要求　"+evidence.message] : []),
+        ...(evidence.plan?.steps ?? []).map(x=>x.status+"　"+x.step),
+        ...(evidence.commands ?? []).map(x=>"指令　"+x.command+" · exit "+(x.exitCode ?? "未知")),
+        ...(evidence.changes ?? []).map(x=>"檔案　"+x),
+        "回覆（模型自述）　"+(evidence.result?.output || evidence.result?.message || "尚無結果"),
+      ].join("\n");
+      return publicEvidence({jobId,threadId:job.threadId,...evidence,report,pending,
+        handoff:handoff.length>30000 ? handoff.slice(0,29990)+"…（已截斷）" : handoff});
+    });
+  }
+
+  async pendingMessage(input:{jobId:string;threadId:string;expectedTurnId:string;requestId:string;
+    operation:{kind:"save";text:string}|{kind:"remove"|"send";id:string}}) {
+    return this.store.withAdmission(()=>this.withJobLock(input.jobId,async()=>{
+      const job=requireJob(this.store,input.jobId);
+      await this.assertDirectJob(job,false);
+      await this.assertProjectStillOperable(job.project);
+      const op=input.operation;
+      return this.runDirectRequest(job,"pending:"+normalizeIdempotencyKey(input.requestId),input,async()=>{
+        if (job.threadId!==input.threadId || job.turnId!==input.expectedTurnId || job.nativeRequest ||
+            job.restartInterruptedTurnId || job.archived) throw new Error("STALE_PENDING_TARGET");
+        if (op.kind==="save") {
+          if ((job.pendingMessages?.length ?? 0)>=10) throw new Error("PENDING_LIMIT");
+          const classification=job.currentDataClassification ?? job.workPackage.dataClassification;
+          if (classification==="company_approved") throw new Error("COMPANY_HISTORY");
+          if (redactString(op.text)!==op.text) throw new Error("PENDING_TEXT_REDACTED");
+          const draft:PendingMessage={id:input.requestId,text:redactString(op.text),threadId:input.threadId,turnId:input.expectedTurnId,
+            executionMode:job.currentExecutionMode ?? job.workPackage.executionMode,
+            approvalReviewer:job.currentApprovalReviewer ?? job.workPackage.approvalReviewer ?? "user",
+            dataClassification:classification,model:job.model,effort:job.effort,speed:"standard"};
+          await this.store.updateWorkspace(job.id,r=>(r.pendingMessages ??= []).push(draft));
+          return;
+        }
+        const draft=job.pendingMessages?.find(m=>m.id===op.id);
+        if (!draft) throw new Error("UNKNOWN_DRAFT");
+        if (op.kind==="send") {
+          if (draft.threadId!==job.threadId || draft.turnId!==job.turnId || !isTerminal(job.status) ||
+              job.approvals.some(a=>a.state==="pending")) throw new Error("STALE_OR_BUSY_DRAFT");
+          const sent=await this.sendMessageLocked({...draft,jobId:job.id,clientMessageId:"draft:"+draft.id,
+            content:draft.text},"model_direct");
+          if (sent.delivery!=="turn") throw new Error("CHECK_ORIGINAL_DRAFT_DELIVERY");
+        }
+        await this.store.updateWorkspace(job.id,r=>{r.pendingMessages=r.pendingMessages?.filter(m=>m.id!==op.id);});
+      });
+    }));
+  }
+
   async manageThread(input:{jobId:string;threadId:string;expectedTurnId:string;requestId:string;operation:
+    {kind:"rename";name:string}|{kind:"archive"}|{kind:"unarchive"}|{kind:"pin";pinned:boolean}|
     {kind:"saveGoal"; objective:string} | {kind:"clearGoal"} | {kind:"deleteQueued";id:string}}) {
     return this.store.withAdmission(() => this.withJobLock(input.jobId,async () => {
-      const {job} = await this.inspectOwnedThread(input.jobId,input.threadId);
+      const {job,metadata} = await this.inspectOwnedThread(input.jobId,input.threadId);
       await this.assertDirectJob(job,false);
       return this.runDirectRequest(job, "native:"+normalizeIdempotencyKey(input.requestId),input,async () => {
         if (job.turnId !== input.expectedTurnId || job.nativeRequest || job.restartInterruptedTurnId) throw new DirectOperationError("DIRECT_TURN_CHANGED");
         const {operation,threadId} = input;
         switch (operation.kind) {
+          case "pin":
+            await this.store.updateWorkspace(job.id,r=>{r.pinned=operation.pinned;});
+            break;
+          case "rename":
+          case "archive":
+          case "unarchive": {
+            if (!isTerminal(job.status) || job.approvals.some(a=>a.state==="pending") ||
+                (operation.kind==="archive" && job.pendingMessages?.length)) throw new Error("THREAD_NOT_IDLE");
+            const status = metadata.rawThread.status;
+            if (!isObject(status) || !["idle","notLoaded","systemError"].includes(String(status.type))) throw new Error("NATIVE_THREAD_NOT_IDLE");
+            const head = await this.appServer.request("thread/turns/list", {threadId,limit:1,sortDirection:"desc",itemsView:"notLoaded"});
+            if (!Array.isArray(head.data) || head.data[0]?.id!==job.turnId || head.data[0]?.status==="inProgress")
+              throw new DirectOperationError("DIRECT_TURN_CHANGED");
+            const method=operation.kind==="rename" ? "thread/name/set" : "thread/"+operation.kind;
+            const result=await this.appServer.request(method,{threadId,...(operation.kind==="rename" && {name:operation.name})});
+            if (!isObject(result) || (operation.kind==="unarchive" && nestedId(result,"thread")!==threadId))
+              throw new Error("THREAD_CHANGE_UNCONFIRMED");
+            await this.store.updateWorkspace(job.id,r=>{
+              if (operation.kind==="rename") r.displayName=operation.name;
+              else r.archived=operation.kind==="archive";
+            });
+            break;
+          }
           case "saveGoal": {
             // An active goal may start further turns under native thread defaults.
             const response = await this.appServer.request("thread/goal/set",{threadId,objective:operation.objective,status:"paused",origin:"user"});
@@ -826,8 +945,10 @@ export class CodexBridgeController {
   }
 
   async directThreadAction(kind: "compact" | "review" | "fork", input: {
-    jobId: string; requestId: string; expectedThreadId: string; expectedTurnId: string;
+    jobId: string; requestId: string; expectedThreadId: string; expectedTurnId: string; target?:ReviewTarget;
   }) {
+    if (input.target && kind !== "review") throw new Error("UNEXPECTED_REVIEW_TARGET");
+    const target = reviewTarget.parse(input.target ?? {type:"uncommittedChanges"});
     return this.store.withAdmission(() => this.withJobLock(input.jobId, async () => {
       const job = requireJob(this.store, input.jobId);
       await this.assertDirectJob(job, false);
@@ -838,7 +959,9 @@ export class CodexBridgeController {
         "Fork is blocked: the native protocol cannot guarantee recoverable Bridge ownership after a lost response.");
       return this.runDirectRequest(job, `${kind}:${normalizeIdempotencyKey(input.requestId)}`, {
         expectedThreadId: input.expectedThreadId, expectedTurnId: input.expectedTurnId,
+        ...(input.target && {target}),
       }, async () => {
+        if (job.archived) throw new Error("THREAD_ARCHIVED");
         if (job.turnId !== input.expectedTurnId) throw new DirectOperationError("DIRECT_TURN_CHANGED");
         if (job.nativeRequest || job.restartInterruptedTurnId || !isTerminal(job.status) || job.approvals.some((approval) => approval.state === "pending")) throw new DirectOperationError("DIRECT_THREAD_BUSY");
         const projectPath = await realpath(job.project.path);
@@ -854,7 +977,7 @@ export class CodexBridgeController {
           permissions, approvalReviewer, job.model, job.effort);
         await this.store.prepareTurn(job.id, {
           executionMode, approvalReviewer, dataClassification: job.currentDataClassification ?? job.workPackage.dataClassification,
-          model: job.model, effort: job.effort, controlAction: { kind, priorTurnId: input.expectedTurnId },
+          model: job.model, effort: job.effort, controlAction: { kind, priorTurnId: input.expectedTurnId, ...(kind==="review" && {target}) },
         });
         this.jobsByThread.set(input.expectedThreadId, job.id);
         this.threadSyncStates.delete(input.expectedThreadId);
@@ -865,7 +988,7 @@ export class CodexBridgeController {
           await this.appServer.request("thread/compact/start", { threadId: input.expectedThreadId });
         } else {
           const response = await this.appServer.request("review/start", {
-            threadId: input.expectedThreadId, target: { type: "uncommittedChanges" }, delivery: "inline",
+            threadId: input.expectedThreadId, target: target.type === "commit" ? {...target,title:null} : target, delivery: "inline",
           });
           const turnId = nestedId(response, "turn");
           if (response.reviewThreadId !== input.expectedThreadId || !turnId || turnId === input.expectedTurnId) throw new DirectOperationError("DIRECT_REVIEW_IDENTITY_MISMATCH");
@@ -1168,6 +1291,8 @@ export class CodexBridgeController {
       await this.store.transition(jobId, "preparing", "Starting the local Codex App Server.");
       await this.appServer.ensureStarted();
       const permissionProfile = await this.selectPermissionProfile(job, job.workPackage.executionMode);
+      const inputArtifacts = await this.store.readInputArtifacts(jobId, job.workPackage.inputBundleIds);
+      const payload = await this.turnPayload(job.project,job.workPackage,buildInitialTurnUserInput(job.workPackage, inputArtifacts));
       await this.store.recordNativeRequest(jobId, {method:"thread/start", clientMessageId:`initial:${jobId}`, state:"requested"});
       const threadResponse = await this.nativeStart(jobId,"thread/start",`initial:${jobId}`, {
         cwd: job.project.path,
@@ -1192,8 +1317,6 @@ export class CodexBridgeController {
           || threadResponse.sandbox.networkAccess !== true)) {
         throw new DirectOperationError("PERMISSION_PROFILE_UNVERIFIED");
       }
-      const inputArtifacts = await this.store.readInputArtifacts(jobId, job.workPackage.inputBundleIds);
-
       await this.store.recordNativeRequest(jobId, {method:"turn/start", clientMessageId:`initial:${job.id}`, state:"requested"});
       const turnResponse = await this.nativeStart(jobId,"turn/start",`initial:${jobId}`, {
         threadId,
@@ -1206,12 +1329,7 @@ export class CodexBridgeController {
         ...(job.workPackage.model ? { model: job.workPackage.model } : {}),
         ...(job.workPackage.effort ? { effort: job.workPackage.effort } : {}),
         serviceTierForTurn: normalizeTurnSpeed(job.workPackage.speed) === "fast" ? "fast" : "default",
-        input: [
-          {
-            type: "text",
-            text: buildInitialTurnUserInput(job.workPackage, inputArtifacts),
-          },
-        ],
+        ...payload,
       });
       const turnId = nestedId(turnResponse, "turn");
       if (!turnId) {
@@ -1247,6 +1365,9 @@ export class CodexBridgeController {
       const permissionProfile = await this.selectPermissionProfile(job, input.executionMode);
       if (!job.threadId) throw new Error("MISSING_NATIVE_THREAD");
       const threadId = job.threadId;
+      const payload = await this.turnPayload(job.project,input,buildCodexUserInput({
+        message:input.content, context:input.context, artifacts:input.inputArtifacts,
+      }));
       await this.prepareContinuation(job, threadId, priorTurnId, input.clientMessageId, "turn",
         permissionProfile, input.approvalReviewer, input.model, input.effort);
       this.threadSyncStates.delete(threadId);
@@ -1264,11 +1385,7 @@ export class CodexBridgeController {
         ...(input.model ? { model: input.model } : {}),
         ...(input.effort ? { effort: input.effort } : {}),
         serviceTierForTurn: normalizeTurnSpeed(input.speed) === "fast" ? "fast" : "default",
-        input: [{ type: "text", text: buildCodexUserInput({
-          message: input.content,
-          context: input.context,
-          artifacts: input.inputArtifacts,
-        }) }],
+        ...payload,
       });
       const turnId = nestedId(turnResponse, "turn");
       if (!turnId) {
@@ -1293,6 +1410,15 @@ export class CodexBridgeController {
       }
       this.removeMappings(job);
     }
+  }
+
+  private async turnPayload(project:BridgeProject, options:WorkPackage | ConversationSendInput, text:string) {
+    if (options.imageIds?.length) {
+      const models = await this.listModels();
+      const selected = models.find(m=>options.model ? m.id===options.model : m.isDefault);
+      if (!selected?.inputModalities?.includes("image")) throw new Error("MODEL_IMAGE_INPUT_UNVERIFIED");
+    }
+    return nativeInput(this.appServer,this.config.stagingDir,project,options,text);
   }
 
   async validateModelSelection(model?: string, effort?: string): Promise<void> {
@@ -1488,8 +1614,8 @@ export class CodexBridgeController {
           if (message.method === "item/started" || message.method === "item/completed") {
             const item = isObject(params.item) ? params.item : params;
             const phase = message.method === "item/started" ? "started" : "completed";
-            if (phase === "completed" && stringValue(item.type) === "agentMessage") {
-              const text = stringValue(item.text);
+            if (phase === "completed" && (item.type === "agentMessage" || item.type === "exitedReviewMode")) {
+              const text = stringValue(item.type === "exitedReviewMode" ? item.review : item.text);
               if (text) this.finalOutputByJob.set(jobId, boundedOutput(text));
             }
             if (!shouldPersistItemEvent(item, phase)) {
@@ -1861,8 +1987,8 @@ function finalAgentOutput(params: Record<string, unknown>): string | undefined {
   if (!isObject(params.turn) || !Array.isArray(params.turn.items)) return undefined;
   for (let index = params.turn.items.length - 1; index >= 0; index -= 1) {
     const item = params.turn.items[index];
-    if (isObject(item) && stringValue(item.type) === "agentMessage") {
-      const text = stringValue(item.text);
+    if (isObject(item) && (item.type === "agentMessage" || item.type === "exitedReviewMode")) {
+      const text = stringValue(item.type === "exitedReviewMode" ? item.review : item.text);
       if (text) return boundedOutput(text);
     }
   }

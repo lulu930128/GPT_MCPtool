@@ -90,7 +90,11 @@ assert.ok(!html.includes("function renderEvent"), "Technical event renderers mus
 assert.ok(!html.includes("100vh") && !html.includes("100dvh"), "Widget root must not couple its intrinsic height to the host iframe viewport.");
 assert.ok(!html.includes("min-height: 100%"), "Widget body must remain shrinkable inside an auto-sized host iframe.");
 assert.ok(!html.includes('setProperty("--workspace-height", "720px")'), "Inline mode must not restore a hard-coded workspace height.");
-assert.ok(!html.includes('type="file"'), "The core text shuttle must not depend on host file upload controls.");
+assert.equal(html.match(/type="file"/g)?.length,1);
+assert.match(html,/type="file" id="nb-images" multiple accept="image\/png,image\/jpeg,image\/webp"/);
+assert.doesNotMatch(html.slice(html.indexOf("async function stageDraftArtifacts"),html.indexOf("function renderComposerState")), /nb-images|createImageBitmap|\.files\b/);
+assert.match(html,/function renderStepList/);
+assert.match(html,/codex_workspace_read/);
 assert.ok(!html.includes("data.complete === true && !data.nextCursor"), "A final pagination response must not discard previously loaded conversations.");
 assert.ok(!html.includes('thread.innerHTML = entries.map'), "Normal timeline changes must not rebuild the entire transcript DOM.");
 assert.ok(!html.includes("localThreads") && !html.includes("localHistoryCursor") && !html.includes("selectLocalThread"), "Legacy dual-inventory widget state must stay removed.");

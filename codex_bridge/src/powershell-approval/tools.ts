@@ -21,7 +21,7 @@ export function registerPowerShellApprovalTools(server: McpServer, readSnapshot?
       : "Job preview unavailable; evidence UNVERIFIED." }], structuredContent: preview };
   });
   server.registerTool("codex_powershell_status", {
-    title: "PowerShell Host 與來源宣告狀態（唯讀）", description: "Read source declarations, loaded installed binding or daily Host context, cached native preflight and durable Store metadata separately. A configured NORMAL entry accepts authenticated DIRECT requests without local confirmation; it is not proof of current Host readiness. ADMIN remains OFF. No helper launch or owner verification.",
+    title: "PowerShell Host 與來源宣告狀態（唯讀）", description: "Read executionPolicy and hostDeployment for DIRECT NORMAL configuration. In daily mode installedRuntime.binding ABSENT is expected. nativeTransport.active means a call is in progress. NOT_CHECKED means no preflight yet, not disabled. Source declarations are offline defaults. Each authenticated request verifies its Host. ADMIN stays OFF. No helper launch or owner verification.",
     annotations, inputSchema: z.object({}).strict(),
   }, async () => {
     let reviewStore: ReviewStoreDiagnostics | { availability: "UNAVAILABLE" } = { availability: "UNAVAILABLE" };

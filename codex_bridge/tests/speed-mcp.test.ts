@@ -77,7 +77,7 @@ test("Fast Mode MCP schemas and HTTP wiring cover preview, dispatch, app/local/d
       }
     }
     const uri = tools.find((tool) => tool.name === "render_codex_console")?._meta?.ui as { resourceUri: string };
-    assert.equal(uri.resourceUri, "ui://codex-bridge/chat-workspace-v18.html");
+    assert.equal(uri.resourceUri, "ui://codex-bridge/chat-workspace-v20.html");
     const widget = await client.readResource({ uri: uri.resourceUri });
     const content = widget.contents[0];
     assert.ok(content && "text" in content);

@@ -67,6 +67,24 @@ test("unavailable, missing installed binding and closed transport never reach Ho
   assert.equal(transport.status().active, false);
 });
 
+test("owner in a Windows job remains visible without probing or authorizing execution", async t => {
+  let code = "NOT_CHECKED";
+  const f = await connect(t, { transport: {
+    preflight: async () => ({ code: code = "OWNER_IN_JOB" }),
+    status: () => ({ code: "OWNER_IN_JOB", active: false, closed: false, deploymentMode: "daily" as const,
+      authorization: "AUTHENTICATED_DIRECT_REQUEST", preflight: { code, observedAt: null } }),
+  } });
+  const status = (await f.call("codex_powershell_status", {})).structuredContent as any;
+  assert.equal(status.nativeTransport.code, "NOT_CHECKED");
+  assert.equal(status.nativeTransport.lastOwnerBlocker, "OWNER_IN_JOB");
+  const result = await f.call();
+  assert.equal(result.isError, true);
+  assert.equal(result.structuredContent?.code, "OWNER_IN_JOB");
+  assert.deepEqual(result.structuredContent?.externalBlockers, ["OWNER_IN_JOB"]);
+  assert.equal(result.structuredContent?.executionDispatched, false);
+  assert.equal(result.structuredContent?.createsGrant, false);
+});
+
 test("cached preflight success never projects a verified current owner or empty blockers", async t => {
   const f = await connect(t, { transport: {
     preflight: async () => { assert.fail("passive status must not probe"); },

@@ -1,0 +1,34 @@
+import assert from "node:assert/strict";
+import { mkdtemp,rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import {nativeInput,stageImage,parseReport,reviewTarget} from "../src/turn-workspace.js";
+import type {AppServerTransport} from "../src/app-server-client.js";
+import {previewWorkPackage} from "../src/work-package.js";
+
+test("scope PNG handles, native skill identity and structured output to one turn",async t=>{
+  const root=await mkdtemp(join(tmpdir(),"bridge-png-"));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const project={id:"example",path:root};
+  const png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const {id}=await stageImage(root,project.id,"public",png);
+  await assert.rejects(stageImage(root,project.id,"public","aGVsbG8="),/INVALID_PNG/);
+  const skill={enabled:true,name:"fixture",path:join(root,"SKILL.md")};
+  const skills=[skill];
+  const client={request:async()=>({data:[{cwd:root,errors:[],skills}]})} as unknown as AppServerTransport;
+  const input={dataClassification:"public" as const,skills:["fixture"],imageIds:[id],report:"engineering" as const};
+  const native=await nativeInput(client,root,project,input,"test");
+  assert.deepEqual(native.input[0],{type:"text",text:"$fixture\ntest"});
+  assert.deepEqual(native.input[1],{type:"skill",name:"fixture",path:skill.path});
+  assert.equal(native.input[2].type,"image");
+  assert.equal(native.outputSchema?.additionalProperties,false);
+  await assert.rejects(nativeInput(client,root,project,{...input,dataClassification:"personal"},"test"),/MISMATCH/);
+  await assert.rejects(nativeInput(client,root,{...project,id:"other"},input,"test"),/MISMATCH/);
+  skills.push(skill);
+  await assert.rejects(nativeInput(client,root,project,input,"test"),/AMBIGUOUS/);
+  assert.equal(parseReport("{}").state,"invalid");
+  assert.equal(reviewTarget.safeParse({type:"baseBranch",branch:"--help"}).success,false);
+  const preview={projectId:"test",title:"test",objective:"hello"};
+  assert.notEqual(previewWorkPackage({...preview,...input}).previewDigest,previewWorkPackage(preview).previewDigest);
+});

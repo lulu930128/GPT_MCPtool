@@ -62,6 +62,8 @@ class FakeTransport extends EventEmitter implements AppServerTransport {
     await this.ensureStarted();
     this.requests.push({ method, params });
     if (["thread/compact/start", "review/start"].includes(method) && this.failControlAction) throw new Error("Transport lost private-secret");
+    if (method==="thread/unarchive") return {thread:{id:params?.threadId}} as T;
+    if (method==="thread/archive" || method==="thread/name/set") return {} as T;
     if (method === "review/start") {
       const id = `review-${++this.turnCount}`;
       this.permissionsByTurn.set(id, this.activePermissions);
@@ -1570,6 +1572,88 @@ test("compact receipt is durable/replay-safe and lifecycle maps the new turn to 
   assert.equal((await restarted.directThreadAction("compact", input)).delivery, "duplicate");
   assert.equal(fake.requests.filter((call) => call.method === "thread/compact/start").length, 1);
   await restarted.close();
+});
+
+for (const target of [{type:"commit",sha:"abc1234"},{type:"baseBranch",branch:"main"},{type:"custom",instructions:"Check race conditions"}] as const) {
+  test("review target and request identity: "+target.type, async context=>{
+    const {controller,input,fake}=await idleControlFixture(context);
+    await controller.directThreadAction("review",{...input,target});
+    assert.deepEqual(fake.requests.find(r=>r.method==="review/start")?.params?.target,
+      target.type==="commit" ? {...target,title:null} : target);
+    await assert.rejects(controller.directThreadAction("review",input),/DIRECT_REQUEST_CONFLICT/);
+    assert.equal(fake.requests.filter(r=>r.method==="review/start").length,1);
+  });
+}
+
+test("workspace stores plan, report, scoped diff and handoff across turns and restart",async context=>{
+  const {controller,store,jobId,fake,config}=await activeRecoveryFixture(context,{report:"engineering",model:"gpt-test",effort:"high"});
+  assert.ok(fake.requests.find(r=>r.method==="turn/start")?.params?.outputSchema);
+  const ids={threadId:"thread-1",turnId:"turn-1"};
+  const step={step:"Inspect",status:"completed"};
+  fake.emitNotification({method:"turn/plan/updated",params:{...ids,plan:[step]}});
+  fake.emitNotification({method:"turn/diff/updated",params:{...ids,diff:"a".repeat(20100)}});
+  const output=JSON.stringify({status:"completed",summary:"All done",changedFiles:[],tests:[],findings:[],
+    deployment:"none",remainingRisks:[],nextSteps:[],requiresUserDecision:false});
+  fake.emitNotification({method:"item/completed",params:{...ids,item:{type:"agentMessage",id:"answer",text:output}}});
+  fake.emitNotification({method:"turn/completed",params:{...ids,status:"completed"}});
+  await waitFor(()=>store.get(jobId)?.status==="completed");
+  const first=await controller.workspaceRead(jobId);
+  assert.equal(first.report?.state,"model_report");
+  assert.equal(first.diff?.nextOffset,20000);
+  assert.equal(first.message,"Offline fixture");
+  assert.equal(first.executedModel,null);
+  assert.match(first.handoff,/Inspect/);
+  assert.equal((await controller.workspaceSearch({projectId:"omi",offset:0,query:"All done"})).matches.length,1);
+  await store.prepareTurn(jobId,{executionMode:"plan",approvalReviewer:"user",dataClassification:"personal"});
+  await store.setTurn(jobId,"turn-2");
+  assert.equal((await store.snapshot(jobId)).hasDiff,false);
+  assert.equal((await controller.workspaceRead(jobId)).diff,null);
+  const restarted=new JobStore(config.jobsDir,config.handoffDir);
+  await restarted.initialize();
+  const old=await restarted.turnEvidence(jobId,"turn-1",20000);
+  assert.equal(old.diff?.text?.length,100);
+  assert.deepEqual(old.plan?.steps,[step]);
+  assert.equal(old.result?.output,output);
+  await assert.rejects(restarted.turnEvidence(jobId,"../other"),/UNKNOWN_JOB_TURN/);
+});
+
+test("pending message requires a separate exact send and cannot steer or replay",async context=>{
+  const {controller,store,jobId,fake,config}=await activeRecoveryFixture(context);
+  const base={jobId,threadId:"thread-1",expectedTurnId:"turn-1"};
+  const id=randomUUID();
+  const save={...base,requestId:id,operation:{kind:"save" as const,text:"next"}};
+  await controller.pendingMessage(save);
+  assert.equal((await controller.pendingMessage(save)).delivery,"duplicate");
+  assert.equal((await controller.workspaceRead(jobId)).pending.length,1);
+  const send={...base,requestId:randomUUID(),operation:{kind:"send" as const,id}};
+  await assert.rejects(controller.pendingMessage(send),/STALE_OR_BUSY/);
+  assert.equal(fake.requests.filter(r=>r.method==="turn/steer").length,0);
+  fake.emitNotification({method:"turn/completed",params:{threadId:"thread-1",turnId:"turn-1",status:"completed"}});
+  await waitFor(()=>store.get(jobId)?.status==="completed");
+  fake.threadReadResponse={thread:{id:"thread-1",cwd:config.projects.get("omi")!.path,status:{type:"idle"},turns:[]}};
+  assert.equal(fake.turnCount,1);
+  send.requestId=randomUUID();
+  await controller.pendingMessage(send);
+  await waitFor(()=>fake.turnCount===2);
+  assert.equal((await controller.pendingMessage(send)).delivery,"duplicate");
+  assert.equal(store.get(jobId)?.pendingMessages?.length,0);
+  assert.equal(fake.turnCount,2);
+  assert.ok(!fake.requests.some(r=>r.method==="thread/queue/add"));
+});
+
+test("workspace metadata and private history boundaries",async context=>{
+  const {controller,input,store}=await idleControlFixture(context);
+  for(const operation of [{kind:"rename",name:"New title"},{kind:"pin",pinned:true},{kind:"archive"},{kind:"unarchive"}] as const){
+    await controller.manageThread({...input,threadId:input.expectedThreadId,requestId:randomUUID(),operation});
+    const summary=store.summary(input.jobId);
+    assert.equal(summary.title,"New title");
+    if(operation.kind==="archive") assert.equal(summary.archived,true);
+  }
+  assert.equal(store.summary(input.jobId).archived,false);
+  assert.equal(store.summary(input.jobId).pinned,true);
+  const company=await idleControlFixture(context,{dataClassification:"company_approved"});
+  await assert.rejects(company.controller.workspaceRead(company.jobId),/DIRECT_COMPANY/);
+  assert.deepEqual((await company.controller.workspaceSearch({projectId:"omi",query:"",offset:0})).matches,[]);
 });
 
 test("review stays inline/read-only, preserves reviewer and captures result and exact approvals", async (context) => {

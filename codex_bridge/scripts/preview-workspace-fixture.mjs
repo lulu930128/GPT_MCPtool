@@ -32,10 +32,11 @@ const job = {
       { id: "a" + n, type: "agentMessage", status: "completed", text: n === 2 ? markdown : "已保留原始訊息時間；技術活動預設收合。\n\n這是隔離 fixture，沒有呼叫 live runtime。\n可展開右側回合、搜尋左側對話，或開啟 Codex 狀態查看分項失敗。", createdAt: "2026-10-08T01:05:00.000Z" },
     ] })) }, nextConversationRevision: 1, serverConversationRevision: 1,
 };
+job.conversation.turns[1].plan={steps:[{step:"檢查現有架構",status:"completed"},{step:"驗證訊息順序",status:"completed"},{step:"整理交接摘要",status:"completed"}]};
 const summary = { conversationId: job.threadId, threadId: job.threadId, projectId: job.projectId, projectName: job.projectName, title: job.title, createdAt: job.createdAt, updatedAt: job.updatedAt, threadStatus: "idle", source: "mixed", bridgeJob: job, automations: [] };
 job.artifacts = [{ id: "response", name: "response.md", bytes: Buffer.byteLength(markdown), sha256: "0".repeat(64), mimeType: "text/markdown" }];
 const fixture = {
-  status: { service: "codex-handoff-bridge", ok: true, controller: "ready", projects: [{ id: "fixture", name: job.projectName }], recentJobs: [job], models: [] },
+  status: { service: "codex-handoff-bridge", ok: true, controller: "ready", projects: [{ id: "fixture", name: job.projectName }], recentJobs: [job], models: [{id:"requested-model",inputModalities:["text","image"],serviceTiers:["standard"]}] },
   job, summary,
   usage: { rateLimits: available({ ordinaryUsageAllowed: true, rateLimits: { primary: { usedPercent: 24, windowDurationMins: 300, resetsAt: 1791507600 }, secondary: { usedPercent: 42, windowDurationMins: 10080, resetsAt: null }, planType: "Fixture plan" }, rateLimitResetCredits: { availableCount: 2 }, rateLimitsByLimitId: null }), accountUsage: { status: "unavailable", code: "AUTH_UNAVAILABLE" } },
   runtime: { server: available({ process: { residentMemoryBytes: 104857600 }, gauges: [{ name: "active_threads", value: 0 }] }), windowsSandbox: available({ status: "ready" }), permissionProfiles: available([{ id: "plan", allowed: true }, { id: "workspace", allowed: true }]), modelProvider: available({ namespaceTools: true, imageGeneration: false, webSearch: true }) },
@@ -54,6 +55,19 @@ if(m.method==='ui/initialize')result={hostCapabilities:{},hostContext:{displayMo
 if(m.method==='ui/request-display-mode'){mode=m.params.mode;result={mode};context()}
 if(m.method==='tools/call'){calls++;document.querySelector('#calls').textContent='RPC '+calls; const n=m.params.name;window.fixtureCalls.push({name:n,args:m.params.arguments});
 let data=n==='codex_bridge_status'?{...fixture.status,job:fixture.job}:n==='codex_unified_conversation_list'?{conversations:[fixture.summary,...Array.from({length:22},(_,i)=>({...fixture.summary,conversationId:'history-'+i,title:'歷史對話 '+(i+1)+'：檢查對話清單在窄畫面中的標題換行與閱讀層級',bridgeJob:undefined}))],reset:true}:n==='codex_unified_conversation_get'?{unifiedConversation:{...fixture.summary,conversationId:m.params.arguments.conversationId,view:fixture.job}}:n==='codex_job_get'?fixture.job:n==='codex_usage_status'?fixture.usage:n==='codex_runtime_status'?fixture.runtime:n==='codex_inventory'?fixture.inventory:{jobId:fixture.job.id,accepted:true};
+if(n==='codex_workspace_read'){
+ const a=m.params.arguments,t=fixture.job.conversation.turns.find(t=>t.turnId===a.turnId);
+ data=a.projectId?{matches:[{jobId:fixture.job.id,title:fixture.job.title,status:"completed",snippets:[{snippet:"驗證訊息順序"}]}],nextOffset:null}:
+ {threadId:fixture.job.threadId,turnId:a.turnId,request:{model:fixture.job.model,effort:"high",speed:"standard"},plan:t?.plan,
+ usage:fixture.job.conversation.tokenUsage,result:{output:"測試完成"},commands:[{command:"npm test",exitCode:0}],changes:["src/fixture.ts"],
+ diff:{text:"+ fixture",sha256:"sample",nextOffset:null},handoff:"離線交接 · 驗證訊息順序",pending:fixture.drafts||[]};
+}
+if(n==='codex_pending_message'){
+ const a=m.params.arguments;
+ fixture.drafts=a.operation.kind==="save"?[{id:a.requestId,turnId:a.expectedTurnId,text:a.operation.text,executionMode:"plan",model:"requested-model"}]:[];
+ fixture.job.pendingCount=fixture.drafts.length;
+}
+if(n==='codex_image_stage')data={id:"a".repeat(64)};
 if(n==='codex_thread_inspect'){
  const args=m.params.arguments;
  const entries={
