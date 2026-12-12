@@ -6,6 +6,9 @@ from pathlib import Path
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from memory_core.history_contract import HistoryGrant
+from memory_core.record_schemas.experience import ExperienceGrant
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -21,6 +24,9 @@ class Settings(BaseSettings):
     data_dir: Path = Path("data")
     database_url: str | None = None
     log_level: str = "INFO"
+    history_vectors: Path | None = None
+    history_grants: list[HistoryGrant] = Field(default_factory=list)
+    experience_grants: list[ExperienceGrant] = Field(default_factory=list)
     allowed_origins: list[str] = Field(default_factory=list)
     allowed_hosts: list[str] = Field(
         default_factory=lambda: ["127.0.0.1", "localhost", "testserver"]

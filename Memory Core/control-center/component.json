@@ -42,7 +42,7 @@
       "port": 18765,
       "required": true,
       "expected": { "status": "ok", "database": "ok" },
-      "publicSummaryFields": ["status", "database", "version"],
+      "publicSummaryFields": ["status", "database", "version", "buildId"],
       "ownership": {
         "commandContains": ["memory_core.main:app"],
         "managedPidFile": "data\\runtime\\backend.pid",
@@ -58,7 +58,7 @@
       "port": 18818,
       "required": true,
       "expected": { "status": "ok", "service": "memory-core-mcp" },
-      "publicSummaryFields": ["status", "service", "version"],
+      "publicSummaryFields": ["status", "service", "version", "buildId"],
       "ownership": {
         "commandContains": ["memory_core.mcp.main"],
         "managedPidFile": "data\\runtime\\mcp.pid",

@@ -12,6 +12,7 @@ from memory_core.record_schemas.cocktail import (
     CocktailTastingPayloadV1,
     cocktail_validation_issue,
 )
+from memory_core.record_schemas.experience import ExperiencePayload
 from memory_core.record_schemas.media import (
     MediaExperiencePayloadV1,
     media_validation_issue,
@@ -41,6 +42,13 @@ class RecordSchemaDefinition:
 
 
 SCHEMA_REGISTRY: dict[tuple[str, int], RecordSchemaDefinition] = {
+    ("personal_experience", 1): RecordSchemaDefinition(
+        name="personal_experience", version=1, domain="personal.experience", kind="event",
+        allowed_kinds=("event", "decision", "state", "reflection"),
+        payload_model=ExperiencePayload,
+        reference_fields=(RecordReferenceField(("advances_ref",), "advances",
+                                               "personal_experience", 1),),
+    ),
     ("cocktail_recipe", 1): RecordSchemaDefinition(
         name="cocktail_recipe",
         version=1,
@@ -159,8 +167,11 @@ def normalize_registered_payload(
             issue = cocktail_validation_issue(schema_name, exc)
         elif schema_name == "media_experience":
             issue = media_validation_issue(exc)
-        else:  # pragma: no cover - registry entries always select an error adapter
-            raise
+        else:
+            issue = RecordSchemaValidationIssue(
+                code="invalid_record_payload", field="payload",
+                message="The payload does not match the registered schema.",
+            )
         raise issue from exc
     dumped = normalized.model_dump(mode="json")
     if not isinstance(dumped, dict):  # pragma: no cover - payload models are objects

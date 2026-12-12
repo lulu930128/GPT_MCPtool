@@ -101,6 +101,10 @@ class RecordLinkListToolOutput(ToolOutput):
     links: list[RecordLinkToolItem] = Field(default_factory=list)
 
 
+class HistoryToolOutput(ToolOutput):
+    history: dict[str, Any] = Field(default_factory=dict)
+
+
 class MemoryOverviewToolOutput(ToolOutput):
     generated_at: datetime | None = None
     scope: str | None = None

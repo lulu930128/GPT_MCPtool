@@ -25,4 +25,5 @@ def test_backend_health_reports_startup_identity(client: TestClient, monkeypatch
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json()["build_id"] == STARTUP_BUILD_ID
+    assert response.json()["buildId"] == STARTUP_BUILD_ID
     assert len(STARTUP_BUILD_ID) == 16

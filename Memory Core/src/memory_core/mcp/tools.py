@@ -14,6 +14,7 @@ from memory_core.errors import (
     operation_error_from_record_schema,
     operation_error_from_validation,
 )
+from memory_core.history_contract import external_history
 from memory_core.mcp.client import MemoryCoreApiClient, MemoryCoreApiError
 from memory_core.mcp.projection import (
     contains_machine_local_value,
@@ -43,6 +44,7 @@ from memory_core.mcp.schemas import (
     DuplicateFindingToolItem,
     DuplicateScanToolOutput,
     FetchToolOutput,
+    HistoryToolOutput,
     MemoryOverviewToolOutput,
     RecordLinkListToolOutput,
     RecordLinkToolItem,
@@ -1649,6 +1651,49 @@ def register_tools(
                 "Unexpected adapter failure",
                 code="adapter_error",
             )
+
+    @server.tool(
+        name="memory_history",
+        title="Review personal history",
+        description=(
+            "Read granted history by occurrence [start,end), known_at revision cutoff, "
+            "effective_at state or topic. Supply offset-aware times. Cite record_id/version. "
+            "Disclose partial, undated and disputed evidence. Never infer absence from a page."
+        ),
+        annotations=READ_ONLY,
+        structured_output=True,
+    )
+    async def memory_history(
+        project: str = "",
+        role: str = "",
+        topic: str | None = None,
+        domain: str | None = None,
+        journey: str | None = None,
+        related_to: str | None = None,
+        start: str | None = None,
+        end: str | None = None,
+        known_at: str | None = None,
+        effective_at: str | None = None,
+        timezone: str = "Asia/Taipei",
+        states_only: bool = False,
+        undated_only: bool = False,
+        anniversary_only: bool = False,
+        limit: Annotated[int, Field(ge=1, le=20)] = 10,
+        offset: Annotated[int, Field(ge=0)] = 0,
+    ) -> HistoryToolOutput:
+        try:
+            result = await client.history(dict(
+                project=project, role=role, topic=topic, domain=domain, journey=journey,
+                related_to=related_to, start=start, end=end, known_at=known_at,
+                effective_at=effective_at, timezone=timezone, external=True,
+                purpose="reference", limit=limit, offset=offset, undated_only=undated_only,
+                anniversary_only=anniversary_only, states_only=states_only,
+            ))
+            result.pop("day_counts", None)
+            projected = project_external_value(external_history(result))
+            return _model_result(HistoryToolOutput(history=projected))
+        except MemoryCoreApiError as exc:
+            return _error_result(HistoryToolOutput, "History unavailable", code=exc.code)
 
     @server.tool(
         name="memory_overview",

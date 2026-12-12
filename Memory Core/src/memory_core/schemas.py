@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 from pydantic_core import PydanticCustomError
 
 from memory_core.normalization.models import MediaExperienceBatchProposal
@@ -862,6 +862,10 @@ class HealthResponse(ApiModel):
     version: str
     environment: str
     build_id: str
+
+    @computed_field(alias="buildId")
+    def control_center_build_id(self) -> str:
+        return self.build_id
 
 
 class VersionResponse(ApiModel):

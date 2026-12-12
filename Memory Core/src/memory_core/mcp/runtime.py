@@ -107,6 +107,7 @@ def create_http_app(runtime: MemoryCoreMcpRuntime) -> Starlette:
                 "service": "memory-core-mcp",
                 "version": __version__,
                 "build_id": STARTUP_BUILD_ID,
+                "buildId": STARTUP_BUILD_ID,
                 "backend": "ok" if backend_ok else "unavailable",
                 "mcp_endpoint": "/mcp",
                 "review_tools": "enabled" if runtime.review_api_client is not None else "disabled",

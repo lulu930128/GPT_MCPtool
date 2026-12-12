@@ -1,5 +1,7 @@
 param(
     [switch]$SelfTest,
+    [switch]$Backup,
+    [switch]$ExperienceStatus,
     [ValidateRange(1, 65535)]
     [int]$BackendPort = 18765
 )
@@ -78,6 +80,9 @@ if ($SelfTest) {
 }
 
 try {
+    if (($Backup -or $ExperienceStatus) -and ($BackendPort -ne 18765 -or -not (Test-Path -LiteralPath $controlCenterSecretPath))) {
+        throw "Maintenance requires the configured local control center."
+    }
     if (-not (Test-Path -LiteralPath $pythonwPath)) {
         throw "Missing project Python runtime. Run 'uv sync --all-groups' first."
     }
@@ -111,6 +116,13 @@ try {
             $backendBaseUrl,
             "Process"
         )
+        if ($Backup -or $ExperienceStatus) {
+            $python = Join-Path $projectRoot ".venv\Scripts\python.exe"
+            $operation = if ($ExperienceStatus) { "--experience-status" } else { "--backup" }
+            & $python -I -m memory_core.viewer.main $operation
+            if ($LASTEXITCODE -ne 0) { throw "Control Center maintenance failed." }
+            return
+        }
         Start-Process `
             -FilePath $pythonwPath `
             -ArgumentList "-B -m memory_core.viewer.main" `
@@ -131,6 +143,7 @@ try {
     }
 }
 catch {
+    if ($Backup -or $ExperienceStatus) { throw "Control Center maintenance failed." }
     Show-Error $_.Exception.Message
     exit 1
 }

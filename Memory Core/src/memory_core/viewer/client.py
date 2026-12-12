@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -405,6 +407,45 @@ class ViewerApiClient:
 
     def backup_sqlite(self) -> JsonObject:
         return self._request_object("POST", "/api/v1/admin/backup")
+
+    def history(self, body: JsonObject) -> JsonObject:
+        return self._request_object("POST","/api/v1/history/query",json=body)
+
+    def attachments(self,row:JsonObject)->list[JsonObject]:
+        return self._request_list("GET",f"/api/v1/records/{row['record_id']}/attachments",
+            params={"version":row["version"]})
+
+    def attach_file(self,row:JsonObject,filename:str)->JsonObject:
+        path=Path(filename)
+        with path.open("rb") as handle:
+            data=handle.read(32*1024*1024+1)
+        if not data or len(data)>32*1024*1024:
+            raise ViewerApiError("請選擇非空且不超過 32 MiB 的附件",code="invalid_size")
+        result=self._request_object("POST",f"/api/v1/records/{row['record_id']}/attachments",
+            params={"version":row["version"],"filename":path.name},
+            headers={"Content-Type":"application/octet-stream"},content=data)
+        if hashlib.sha256(data).hexdigest()!=result["sha256"]:
+            raise ViewerApiError("附件驗證失敗",code="digest_mismatch")
+        return result
+
+    def save_attachment(self,item:JsonObject,path:str)->None:
+        response=self._client.get(f"/api/v1/attachments/{item['id']}")
+        if not response.is_success or hashlib.sha256(response.content).hexdigest()!=item["sha256"]:
+            raise ViewerApiError("附件下載或驗證失敗",code="download_failed")
+        try:
+            with Path(path).open("xb") as dest:
+                dest.write(response.content)
+        except OSError as exc:
+            raise ViewerApiError("無法寫入，請選擇新的檔名。",code="save_failed") from exc
+
+    def experience_status(self) -> JsonObject:
+        status = self._request_object("GET", "/api/v1/experiences/status")
+        for actor in ("kuro_01", "yumi_01"):
+            page = self._request_object("GET", "/api/v1/experiences/timeline",
+                                        params={"role": actor, "limit": 1})
+            status[actor] = {"visible_first_page_count": len(page["items"]),
+                             "coverage": page["coverage"]}
+        return status
 
     def search(
         self,

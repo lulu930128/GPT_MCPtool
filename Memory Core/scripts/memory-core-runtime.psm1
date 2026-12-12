@@ -59,6 +59,7 @@ function Invoke-McStackAction {
         $process.WaitForExit()
         $stdout = Read-McCapturedText -Path $stdoutPath
         $exitCode = [int]$process.ExitCode
+        if ($exitCode -eq 73) { throw 'STACK_OWNER_KILL_ON_CLOSE: Use the independent Control Center tray.' }
         if ($exitCode -ne 0) { throw "STACK_ACTION_FAILED: Memory Core stack action exited with code $exitCode; inspect component runtime logs." }
         return Get-McJsonDocument -Text $stdout
     }

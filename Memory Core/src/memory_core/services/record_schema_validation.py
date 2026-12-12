@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from memory_core.errors import NotFoundError, operation_error_from_record_schema
-from memory_core.models import Record
+from memory_core.models import ExcludedExperienceSource, Record
 from memory_core.record_schemas import (
     REGISTERED_SCHEMA_NAMES,
     CocktailPreferencePayloadV1,
@@ -262,6 +262,12 @@ def normalize_record_schema_create(
     except RecordSchemaValidationIssue as issue:
         raise operation_error_from_record_schema(issue) from issue
     normalized = payload.model_copy(update={"payload": normalized_payload})
+    if payload.schema_name == "personal_experience":
+        ids = [source["source_event_id"] for source in normalized_payload["sources"]]
+        if session.scalar(select(ExcludedExperienceSource.source_event_id).where(
+                ExcludedExperienceSource.source_event_id.in_(ids)).limit(1)):
+            _raise_issue(code="source_excluded", field="payload.sources",
+                         message="A source is excluded from formation or import.")
     if payload.schema_name == COCKTAIL_RECIPE_SCHEMA:
         if validate_references:
             _validate_recipe_parent(

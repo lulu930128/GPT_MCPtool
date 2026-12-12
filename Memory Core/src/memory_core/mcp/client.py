@@ -74,6 +74,9 @@ class MemoryCoreApiClient:
             return False
         return isinstance(payload, dict) and payload.get("status") == "ok"
 
+    async def history(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        return await self._request_object("POST", "/history/query", json=dict(payload))
+
     async def search(
         self,
         query: str,

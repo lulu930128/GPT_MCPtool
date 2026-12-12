@@ -87,6 +87,22 @@ For startup failures:
 Keep backend, MCP, tunnel, and tray shutdown ownership separate. Exiting the component tray should
 stop only the processes it can prove it owns.
 
+On Windows, use the independent Control Center tray for long-lived launches. A shell
+whose job has KILL_ON_JOB_CLOSE can lose all three roles when the last job handle
+closes, even after the short-lived stack script has exited successfully. The stack
+checks the inherited job before startup, restart or retry cleanup. Exit 73 maps to
+`STACK_OWNER_KILL_ON_CLOSE`. Use the tray's Memory Core action in that case.
+The check covers the innermost job. UNKNOWN is inconclusive. Status and explicit
+Stop remain available. No job policy or user credentials are changed.
+
+Compare `data/runtime/lifecycle.jsonl` (launch job, stack PID, role PID, stop
+request and missing PID before cleanup) with `.tmp/runtime-control.jsonl` and
+Control Center events. A missing process alone cannot identify its exit code or
+the caller that ended it. Preserve logs and PID files before starting again.
+Periodic Status does not restart a stopped component. Login reconciliation uses
+the existing enabled/autoStart policy. For a same-session outage use the tray
+after checking for an intentional Stop and unknown or foreign listeners.
+
 ## Backup and export
 
 Administrative API operations require explicit scopes:

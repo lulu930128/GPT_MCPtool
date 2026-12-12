@@ -13,7 +13,7 @@ $ErrorActionPreference = "Stop"
 function Start-MemoryCoreChildProcess {
     param(
         [Parameter(Mandatory = $true)][string]$FilePath,
-        [Parameter(Mandatory = $true)][string]$Arguments,
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
         [Parameter(Mandatory = $true)][string]$WorkingDirectory,
         [string]$RedirectStandardOutput,
         [string]$RedirectStandardError
@@ -25,13 +25,12 @@ function Start-MemoryCoreChildProcess {
         foreach ($name in @('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','http_proxy','https_proxy','all_proxy')) { [Environment]::SetEnvironmentVariable($name, $null, [EnvironmentVariableTarget]::Process) }
         [Environment]::SetEnvironmentVariable('NO_PROXY', '127.0.0.1,localhost', [EnvironmentVariableTarget]::Process)
         [Environment]::SetEnvironmentVariable('no_proxy', '127.0.0.1,localhost', [EnvironmentVariableTarget]::Process)
-        $parameters = @{
-            FilePath = $FilePath; ArgumentList = $Arguments; WorkingDirectory = $WorkingDirectory
-            WindowStyle = 'Hidden'; PassThru = $true
+        $childId = & $pythonBasePath -I (Join-Path $PSScriptRoot 'launch_job.py') `
+            $FilePath $WorkingDirectory $RedirectStandardOutput $RedirectStandardError @Arguments
+        if ($LASTEXITCODE -ne 0 -or "$childId" -notmatch '^[1-9][0-9]*$') {
+            throw 'STACK_CHILD_LAUNCH_FAILED'
         }
-        if (-not [string]::IsNullOrWhiteSpace($RedirectStandardOutput)) { $parameters['RedirectStandardOutput'] = $RedirectStandardOutput }
-        if (-not [string]::IsNullOrWhiteSpace($RedirectStandardError)) { $parameters['RedirectStandardError'] = $RedirectStandardError }
-        return Start-Process @parameters
+        return [pscustomobject]@{ Id = [int]$childId }
     }
     finally { foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name], [EnvironmentVariableTarget]::Process) } }
 }
@@ -428,13 +427,27 @@ function Get-ManagedProcessOwnership(
     }
 }
 
+function Write-StackTraceEvent([string]$Event, [string]$Path = '', [int]$ProcessId = 0) {
+    $entry = [ordered]@{
+        timestamp = [DateTime]::UtcNow.ToString('o')
+        action = $Action; event = $Event; stackPid = $PID; launchJob = $launchJob
+        role = [IO.Path]::GetFileNameWithoutExtension($Path); managedPid = $ProcessId
+    }
+    try {
+        [IO.File]::AppendAllText((Join-Path $runtimeDir 'lifecycle.jsonl'),
+            (($entry | ConvertTo-Json -Compress) + [Environment]::NewLine), (New-Object Text.UTF8Encoding($false)))
+    }
+    catch { [Console]::Error.WriteLine('STACK_TRACE_WRITE_FAILED') }
+}
+
 function Write-Pid([string]$Path, [int]$ProcessId) {
     Ensure-PrivateDirectories
     [IO.File]::WriteAllText($Path, [string]$ProcessId, (New-Object Text.UTF8Encoding($false)))
+    Write-StackTraceEvent 'started' $Path $ProcessId
 }
 
 function Start-ProjectPythonProcess(
-    [string]$Arguments,
+    [string[]]$Arguments,
     [string]$PidPath,
     [string]$StdoutPath,
     [string]$StderrPath,
@@ -489,7 +502,7 @@ function Ensure-McpClientSecret {
     if (Test-CurrentUserSecret $mcpClientSecretPath) {
         return
     }
-    $arguments = '-B "' + $adminScript + '" create-client --name memory-mcp-tunnel --scope records:read --scope entities:read --scope candidates:create'
+    $arguments = '-B "' + $adminScript + '" create-client --name memory-mcp-tunnel --scope history:read --scope records:read --scope entities:read --scope candidates:create'
     $result = Invoke-CapturedProcess -FilePath $pythonPath -Arguments $arguments
     if ($result.exitCode -ne 0) {
         $safeError = ([string]$result.stderr) -replace 'mcore_[A-Za-z0-9_-]+', '<redacted>'
@@ -569,6 +582,7 @@ function Ensure-ControlCenterSecret {
     }
     $arguments = '-B "' + $adminScript + '" create-client --name memory-core-control-center' +
         ' --scope records:read --scope records:write' +
+        ' --scope attachments:read --scope attachments:write' +
         ' --scope entities:read --scope entities:write' +
         ' --scope restricted:read --scope restricted:write' +
         ' --scope candidates:create --scope candidates:review' +
@@ -760,7 +774,7 @@ function Start-Backend {
         -ExpectedListenPort $BackendPort
     Assert-BackendPortAvailable
     Start-ProjectPythonProcess `
-        -Arguments "-m uvicorn memory_core.main:app --host 127.0.0.1 --port $BackendPort" `
+        -Arguments @('-m','uvicorn','memory_core.main:app','--host','127.0.0.1','--port',"$BackendPort") `
         -PidPath $backendPidPath `
         -StdoutPath (Join-Path $runtimeDir "backend.stdout.log") `
         -StderrPath (Join-Path $runtimeDir "backend.stderr.log") `
@@ -789,7 +803,7 @@ function Start-Mcp {
     $mcpReviewToken = Read-CurrentUserSecret $mcpReviewSecretPath
     try {
         Start-ProjectPythonProcess `
-            -Arguments "-m memory_core.mcp.main" `
+        -Arguments @('-m','memory_core.mcp.main') `
             -PidPath $mcpPidPath `
             -StdoutPath (Join-Path $runtimeDir "mcp.stdout.log") `
             -StderrPath (Join-Path $runtimeDir "mcp.stderr.log") `
@@ -828,7 +842,8 @@ function Start-Tunnel {
     $originalKey = $env:CONTROL_PLANE_API_KEY
     try {
         $env:CONTROL_PLANE_API_KEY = $runtimeKey
-        $arguments = "run --profile-dir `"$profileDir`" --profile $profileName --log.file `"$(Join-Path $runtimeDir 'tunnel-client.log')`" --pid.file `"$tunnelPidPath`""
+        $arguments = @('run','--profile-dir',$profileDir,'--profile',$profileName,
+            '--log.file',(Join-Path $runtimeDir 'tunnel-client.log'),'--pid.file',$tunnelPidPath)
         $process = Start-MemoryCoreChildProcess `
             -FilePath $TunnelClientPath `
             -Arguments $arguments `
@@ -926,6 +941,9 @@ function Stop-ManagedProcess(
         -ExpectedCommandFragment $ExpectedCommandFragment `
         -ExpectedListenPort $ExpectedListenPort
     if ($null -eq $ownership.Process) {
+        if ($ownership.RecordedProcessId) {
+            Write-StackTraceEvent 'missing_before_cleanup' $PidPath $ownership.RecordedProcessId
+        }
         Remove-Item -LiteralPath $PidPath -ErrorAction SilentlyContinue
         return
     }
@@ -937,6 +955,7 @@ function Stop-ManagedProcess(
     if (-not $ownership.Owned) {
         throw "Refusing to stop PID $($ownership.Process.ProcessId): process ownership could not be verified."
     }
+    Write-StackTraceEvent 'stop_requested' $PidPath $ownership.Process.ProcessId
     & "$env:SystemRoot\System32\taskkill.exe" /PID $ownership.Process.ProcessId /T /F | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "Could not stop the verified process tree for PID $($ownership.Process.ProcessId)."
@@ -1054,6 +1073,20 @@ Assert-LocalRuntimeFiles
 $pythonBasePath = (& $pythonPath -I -c "import sys; print(sys._base_executable)").Trim()
 if ([string]::IsNullOrWhiteSpace($pythonBasePath) -or -not (Test-Path -LiteralPath $pythonBasePath)) {
     throw "Could not resolve the base Python executable used by the project virtual environment."
+}
+
+$launchJob = 'NOT_APPLICABLE'
+if ($Action -in @('Start','StartCore','StartTunnel','Restart','RestartCore')) {
+    # Query before any Stop or retry cleanup. The independent CC tray owns long-lived launches.
+    # The venv redirector may itself create a nested job for its Python child.
+    $launchJob = & $pythonBasePath -I (Join-Path $PSScriptRoot 'launch_job.py')
+    if ($LASTEXITCODE -ne 0 -or $launchJob -notin @('NONE','OTHER','KILL_ON_CLOSE')) { $launchJob = 'UNKNOWN' }
+    Ensure-PrivateDirectories
+    Write-StackTraceEvent 'launch_requested'
+    if ($launchJob -eq 'KILL_ON_CLOSE') {
+        [Console]::Error.WriteLine('STACK_OWNER_KILL_ON_CLOSE: Use the independent Control Center tray.')
+        exit 73
+    }
 }
 
 switch ($Action) {

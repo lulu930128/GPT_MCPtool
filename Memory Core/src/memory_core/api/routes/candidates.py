@@ -293,6 +293,7 @@ def apply_candidate(
     principal: CandidateReviewer,
     request_id: RequestIdDep,
 ) -> CandidateRead:
+    candidates.reserve_review(session)
     current = candidates.get_candidate(session, candidate_id)
     if current.candidate_kind == "batch":
         try:
@@ -348,6 +349,7 @@ def reject_candidate(
     principal: CandidateReviewer,
     request_id: RequestIdDep,
 ) -> CandidateRead:
+    candidates.reserve_review(session)
     try:
         candidate = candidates.reject_candidate(
             session,

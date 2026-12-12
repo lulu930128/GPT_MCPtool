@@ -484,6 +484,15 @@ def prepare_candidate_review(
     )
 
 
+def reserve_review(session: Session) -> None:
+    """Read review state and idempotency result under one SQLite writer lock."""
+    connection = session.connection()
+    if connection.dialect.name == "sqlite":
+        driver = connection.connection.driver_connection
+        if driver is not None and not driver.in_transaction:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+
 def _existing_review_result(
     session: Session,
     principal: ClientPrincipal,

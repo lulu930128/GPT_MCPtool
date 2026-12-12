@@ -11,6 +11,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -42,6 +43,25 @@ class ClientCredential(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utc_now, nullable=False)
     last_used_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+
+
+class ExcludedExperienceSource(Base):
+    __tablename__ = "excluded_experience_sources"
+    source_event_id: Mapped[str] = mapped_column(String(180), primary_key=True)
+
+
+class FormationReceipt(Base):
+    __tablename__ = "formation_receipts"
+    client_id: Mapped[str] = mapped_column(ForeignKey("client_credentials.id"), primary_key=True)
+    operation_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    source_event_id: Mapped[str] = mapped_column(String(180), nullable=False)
+    formation_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    outputs: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False)
+    excluded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utc_now)
+    __table_args__ = (UniqueConstraint("client_id", "source_event_id", "formation_revision",
+                                       name="uq_formation_source_revision"),)
 
 
 class Record(TimestampMixin, Base):
@@ -866,6 +886,13 @@ class AuditEvent(Base):
     )
 
 
+class AttachmentBlob(Base):
+    __tablename__ = "attachment_blobs"
+
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    content: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+
+
 class Attachment(Base):
     __tablename__ = "attachments"
 
@@ -873,6 +900,7 @@ class Attachment(Base):
     record_id: Mapped[str] = mapped_column(
         ForeignKey("records.id", ondelete="CASCADE"), nullable=False
     )
+    revision_no: Mapped[int | None] = mapped_column(Integer, nullable=True)
     original_filename: Mapped[str] = mapped_column(String(500), nullable=False)
     stored_path: Mapped[str] = mapped_column(Text, nullable=False)
     mime_type: Mapped[str] = mapped_column(String(200), nullable=False)
@@ -881,7 +909,10 @@ class Attachment(Base):
     sensitivity: Mapped[str] = mapped_column(String(30), nullable=False)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utc_now, nullable=False)
 
-    __table_args__ = (Index("ix_attachments_content_hash", "content_hash"),)
+    __table_args__ = (
+        Index("ix_attachments_content_hash", "content_hash"),
+        Index("uq_attachment_revision_hash","record_id","revision_no","content_hash",unique=True),
+    )
 
 
 class ExportManifest(Base):

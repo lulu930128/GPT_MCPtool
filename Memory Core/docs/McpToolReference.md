@@ -25,6 +25,7 @@ migration window.
 | --- | --- |
 | `search` | Search authorized Records/Entities with bounded filters and diagnostics; default limit 20 |
 | `fetch` | Read one stable ref with bounded external projection and explicit truncation metadata |
+| `memory_history` | Review granted events, as-of versions, states and journeys. Requires history:read with an external reference grant. See [history](design/personal-history.md). |
 | `memory_fetch_record_revision` | Read one immutable Record revision and report requested/current version |
 | `memory_list_record_links` | Read current inbound/outbound Record Link projection, optionally including removed links |
 | `memory_overview` | Return counts, taxonomy, schema/index status, and reviewer-visible candidate counts without memory bodies |

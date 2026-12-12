@@ -29,6 +29,7 @@ from memory_core.models import (
     Revision,
     Tag,
 )
+from memory_core.recovery import check_content
 from memory_core.security import ClientPrincipal
 from memory_core.services.audit import add_audit_event
 
@@ -134,8 +135,8 @@ def create_sqlite_backup(
     with closing(sqlite3.connect(source)) as source_connection:
         with closing(sqlite3.connect(temporary)) as destination_connection:
             source_connection.backup(destination_connection)
+    verification = verify_sqlite_backup(temporary)
     os.replace(temporary, destination)
-    verification = verify_sqlite_backup(destination)
     content_hash = _sha256_file(destination)
     counts = {
         "records": verification.get("records", 0),
@@ -187,8 +188,9 @@ def verify_sqlite_backup(path: Path) -> dict[str, Any]:
         raise OperationError("Backup file does not exist")
     try:
         with closing(
-            sqlite3.connect(f"file:{resolved.as_posix()}?mode=ro", uri=True)
+            sqlite3.connect(resolved.as_uri()+"?mode=ro&immutable=1", uri=True)
         ) as connection:
+            check_content(connection)
             integrity = connection.execute("PRAGMA integrity_check").fetchone()
             integrity_status = str(integrity[0]) if integrity else "missing"
             records = int(connection.execute("SELECT COUNT(*) FROM records").fetchone()[0])

@@ -4,10 +4,16 @@ Memory Core 是 local-first、single-user、可審計的個人資料後端。它
 
 目前 application release 為 `1.1.0`，已完成通用後端核心、tool-only MCP adapter、Cocktail Record
 Schema v1、相容舊流程的 ChangeSet、Batch／Item／Collection v3 架構，以及本機
-Tkinter 管理控制中心；尚不包含 Kuro adapter。Batch v3 的第一個可用 profile 是
+Tkinter 管理控制中心。桌寵的個人經歷 adapter 由 desktop-agent-runtime 維護，透過本服務的範圍授權與唯讀時間線接入。Batch v3 的第一個可用 profile 是
 `media.experience.v1`。
 
+## 個人歷史與回顧
+
+[回顧、授權與回復指南](docs/design/personal-history.md) 說明 V2 Viewer 月曆、年度比較、歷年今天、跨領域查詢、附件與 0008 遷移。新入口由使用者選用，套用程式碼不會自動切換正式資料庫或建立排程。
+
 ## 文件導覽
+
+- [個人經歷形成、角色讀回與來源排除](docs/design/personal-experience-v1.md)。
 
 - [安全與隱私](docs/SecurityAndPrivacy.md)：資料、scope、restricted content、network、
   external projection 與 backup 邊界。
@@ -340,7 +346,7 @@ cd "C:\GPT_MCPtool\Memory Core"
 
 `Setup` 會建立四個彼此獨立的 client：
 
-- `memory-mcp-tunnel`：`records:read`、`entities:read`、`candidates:create`。
+- `memory-mcp-tunnel`：`records:read`、`entities:read`、`candidates:create`、`history:read`。歷史查詢另須指定 history grant。
 - `memory-mcp-review`：只有 `candidates:review`。
 - `memory-core-viewer`：只有 `records:read`、`entities:read`。
 - `memory-core-control-center`：目前完整且明確列出的 read/write/review/admin scopes，
@@ -413,6 +419,7 @@ loopback FastAPI 操作資料，不會直接開啟 SQLite；所有新增、更�
 管理 scopes：
 
 - `records:read`、`records:write`
+- `attachments:read`、`attachments:write`
 - `entities:read`、`entities:write`
 - `restricted:read`、`restricted:write`
 - `candidates:create`、`candidates:review`
@@ -566,12 +573,11 @@ domain、資料與 lifecycle owner 留在 Memory Core。紀錄位於 `.local/sou
 
 ## 尚未實作
 
-- Kuro adapter。
 - Candidate review 管理 UI。
 - Media、project、career domain schemas。
 - Cocktail bar inventory、由多次 tasting 自動建議 preference，以及 generic Cocktail
   Record 的人工 migration workflow。
 - Public snapshot 與 publication preview。
-- 附件 upload/download API 與附件備份一致性。
+- 大型附件串流、媒體預覽與異地備份管理。
 - 永久 purge workflow。
-- 向量搜尋與多裝置同步。
+- 大型持久化向量索引與多裝置同步。

@@ -108,6 +108,20 @@ def call_tool(runtime: Any, name: str, arguments: dict[str, Any]) -> CallToolRes
     return result
 
 
+def test_history_mcp_uses_external_projection() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        body=json.loads(request.content)
+        assert request.url.path == "/api/v1/history/query"
+        assert body["external"] and body["purpose"]=="reference" and body["topic"]=="trip"
+        return httpx.Response(200,json={"items":[{"title":r"C:\Users\example\private.txt"}],
+                                       "total":1, "day_counts":{"2024-02-29":1}})
+
+    runtime=build_runtime(mcp_settings(),transport=httpx.MockTransport(handler))
+    result=parse_result(call_tool(runtime,"memory_history",{"topic":"trip"}))
+    assert result["ok"] and result["history"]["total"]==1
+    assert "private.txt" not in str(result) and "day_counts" not in result["history"]
+
+
 def test_mcp_settings_reject_non_loopback_and_mask_token() -> None:
     settings = mcp_settings(review_client_token=SecretStr(TEST_MCP_REVIEW_TOKEN))
     assert TEST_MCP_TOKEN not in repr(settings)
@@ -247,6 +261,7 @@ def test_tools_are_scoped_and_use_backend_http_only() -> None:
         "memory_fetch_record_revision",
         "memory_list_record_links",
         "memory_overview",
+        "memory_history",
         "memory_detect_duplicates",
         *COLLECTION_TOOL_NAMES,
         *PROPOSAL_TOOL_NAMES,
@@ -1177,6 +1192,7 @@ def test_http_transport_initializes_lists_and_calls_tools() -> None:
         health = client.get("/health")
         assert health.status_code == 200
         assert health.json()["backend"] == "ok"
+        assert health.json()["buildId"] == health.json()["build_id"]
 
         initialize = client.post(
             "/mcp",
@@ -1207,6 +1223,7 @@ def test_http_transport_initializes_lists_and_calls_tools() -> None:
             "memory_fetch_record_revision",
             "memory_list_record_links",
             "memory_overview",
+            "memory_history",
             "memory_detect_duplicates",
             *COLLECTION_TOOL_NAMES,
             *PROPOSAL_TOOL_NAMES,
@@ -1264,6 +1281,7 @@ def test_mcp_tools_integrate_with_memory_core_api(
         "memory_fetch_record_revision",
         "memory_list_record_links",
         "memory_overview",
+        "memory_history",
         "memory_detect_duplicates",
         *COLLECTION_TOOL_NAMES,
         *PROPOSAL_TOOL_NAMES,

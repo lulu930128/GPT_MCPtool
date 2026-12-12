@@ -2,10 +2,13 @@ from fastapi import APIRouter
 
 from memory_core.api.routes import (
     admin,
+    attachments,
     candidates,
     collections,
     duplicates,
     entities,
+    experiences,
+    history,
     overview,
     records,
     search,
@@ -14,6 +17,9 @@ from memory_core.api.routes import (
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(records.router)
+api_router.include_router(attachments.router)
+api_router.include_router(experiences.router)
+api_router.include_router(history.router)
 api_router.include_router(entities.router)
 api_router.include_router(tags.router)
 api_router.include_router(candidates.router)

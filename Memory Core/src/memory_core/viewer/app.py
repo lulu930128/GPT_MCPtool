@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import tkinter as tk
 import uuid
 from functools import partial
@@ -8,6 +9,7 @@ from tkinter.scrolledtext import ScrolledText
 
 from memory_core.viewer.client import JsonObject, ViewerApiClient
 from memory_core.viewer.editor import JsonDocumentDialog, media_experience_batch_document
+from memory_core.viewer.history import HistoryWindow
 from memory_core.viewer.legacy_app import LegacyMemoryCoreViewer
 from memory_core.viewer.presentation import (
     candidate_display_title,
@@ -64,6 +66,8 @@ class MemoryCoreViewer(LegacyMemoryCoreViewer):
         self._system_section = "overview"
         self._list_request_serial = 0
         super().__init__(root, client)
+        if os.environ.get("MEMORY_CORE_SHOW_ANNIVERSARIES") == "1":
+            root.after(500, lambda: HistoryWindow(self, anniversary=True))
 
     def _configure_styles(self) -> None:
         super()._configure_styles()
@@ -131,7 +135,9 @@ class MemoryCoreViewer(LegacyMemoryCoreViewer):
             pady=5,
             font=("Segoe UI", 9, "bold"),
         )
-        self._connection_label.grid(row=0, column=4, padx=(0, 14))
+        ttk.Button(header,text="我的回顧",style="V2Secondary.TButton",
+                   command=lambda: HistoryWindow(self)).grid(row=0,column=4,padx=(0,9))
+        self._connection_label.grid(row=0, column=5, padx=(0, 14))
 
     def _build_v2_workspace(self, parent: ttk.Frame) -> None:
         workspace = ttk.Panedwindow(parent, orient="horizontal")

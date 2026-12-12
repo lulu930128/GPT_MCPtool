@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import tkinter as tk
 import traceback
 from pathlib import Path
@@ -13,6 +14,8 @@ def main() -> int:
     try:
         settings = ViewerSettings.from_environment()
     except ValueError as exc:
+        if sys.argv[1:] in (["--backup"], ["--experience-status"]):
+            raise SystemExit("BACKUP_CONFIGURATION_UNAVAILABLE") from None
         root = tk.Tk()
         root.withdraw()
         messagebox.showerror(
@@ -28,6 +31,21 @@ def main() -> int:
         token=settings.token,
         timeout_seconds=settings.timeout_seconds,
     )
+    if sys.argv[1:] == ["--experience-status"]:
+        import json
+
+        print(json.dumps(client.experience_status()))
+        return 0
+    if sys.argv[1:] == ["--backup"]:
+        import json
+
+        manifest = client.backup_sqlite()
+        print(
+            json.dumps(
+                {key: manifest[key] for key in ("id", "file_path", "content_hash", "counts")}
+            )
+        )
+        return 0
     root = tk.Tk()
     if settings.layout == "legacy":
         from memory_core.viewer.legacy_app import LegacyMemoryCoreViewer
@@ -59,6 +77,8 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception:
+        if sys.argv[1:] in (["--backup"], ["--experience-status"]):
+            raise SystemExit("BACKUP_FAILED") from None
         fatal_log = _write_fatal_error()
         root = tk.Tk()
         root.withdraw()
