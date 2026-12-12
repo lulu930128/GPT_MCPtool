@@ -4,11 +4,11 @@ import { readFileSync } from "node:fs";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { Config } from "./config.js";
 import { CONTRACT, VERSION, TOOL_COUNT, createMcpServer } from "./server.js";
-import { downloadHtml } from "./download-app.js";
+import { downloadHtml, playerHtml } from "./download-app.js";
 export function buildId() {
   const hash = createHash("sha256");
   for (const file of ["config", "errors", "schemas", "trainer-client", "server", "http-server", "download-app"]) hash.update(readFileSync(new URL(`./${file}.js`, import.meta.url)));
-  hash.update(downloadHtml());
+  hash.update(downloadHtml()); hash.update(playerHtml());
   return hash.digest("hex").slice(0, 16);
 }
 function json(res: ServerResponse, status: number, data: unknown) {
@@ -30,7 +30,7 @@ export async function startHttpServer(config: Config) {
     if (!authorized(req, config)) { res.setHeader("www-authenticate", "Bearer"); json(res, 401, { error: "Unauthorized." }); return; }
     if (req.url === "/health" && req.method === "GET") {
       json(res, 200, { ok: true, service: "listening-audio-mcp", version: VERSION, contractVersion: CONTRACT,
-        buildId: artifactId, toolCount: TOOL_COUNT, languages: ["ja"], transport: "streamable-http-stateless",
+        buildId: artifactId, toolCount: TOOL_COUNT, languages: ["ja", "en"], transport: "streamable-http-stateless",
         auth: config.token ? "bearer" : "loopback-only", trainer: { state: "not_probed", probeTool: "listening_health" }, tunnelConfigured: process.env.LISTENING_TUNNEL_CONFIGURED === "1" }); return;
     }
     if (req.url !== "/mcp") { json(res, 404, { error: "Not found." }); return; }

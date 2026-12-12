@@ -5,7 +5,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "../src/server.js";
 import { DOWNLOAD_UI_URI, downloadHtml } from "../src/download-app.js";
 import { backend, health, question, send, wav } from "./fixtures.js";
-test("six tools have truthful annotations and resources/read only fetches WAV", async () => {
+test("ten tools have truthful annotations and resources/read only fetches WAV", async () => {
   const calls: string[] = [];
   const fixture = await backend((req, res) => {
     calls.push(`${req.method} ${req.url}`);
@@ -17,7 +17,7 @@ test("six tools have truthful annotations and resources/read only fetches WAV", 
   const [a, b] = InMemoryTransport.createLinkedPair();
   try {
     await server.connect(a); await client.connect(b);
-    const { tools } = await client.listTools(); assert.equal(tools.length, 7);
+    const { tools } = await client.listTools(); assert.equal(tools.length, 10);
     assert.equal(tools.find(t => t.name === "listening_get_question")?.annotations?.readOnlyHint, true);
     assert.equal(tools.find(t => t.name === "listening_prepare_audio")?.annotations?.readOnlyHint, false);
     const result = await client.callTool({ name: "listening_get_question", arguments: { setId: "exam001", questionId: "Q001" } });

@@ -1,5 +1,7 @@
 # Listening Audio contracts
 
+目前 v3 的三個獨立練習工具與 WAV 資源見 [PracticeAudio.md](PracticeAudio.md)。以下保留既有考試契約。
+
 新版英文 schema 2.0 與第七個工具 listening_get_attempt_result 見 [EnglishListeningV2.md](EnglishListeningV2.md)。下列 v1 說明保留為日文相容契約。
 
 所有工具 envelope 都是 strict；未知參數拒絕。完整 Trainer set 可保留 schema 擴充欄位，

@@ -33,7 +33,7 @@ domain data 或 component lifecycle。
 | [`Memory Core`](./Memory%20Core/) | local-first 個人記憶 API、MCP 與 candidate review system of record | Python / FastAPI / SQLite | 正式資料只存在本機且不進 Git |
 | [`japanese_study`](./japanese_study/) | Japanese Study Hub 的 bounded MCP adapter | TypeScript / Node.js | 需要 Japanese Study Hub HTTP API |
 | [`english_study`](./english_study/) | English Study Hub 的獨立 bounded MCP adapter | TypeScript / Node.js | 需要 `C:\project\english-study-hub` HTTP API；第一版不含音訊，tunnel 由元件自行管理 |
-| [`listening_audio`](./listening_audio/) | 日文／英文聽力考試與音訊的 bounded MCP adapter | TypeScript / Node.js | 需要 Listening Trainer `listening-trainer-v1` API；Trainer 呼叫獨立共用 Voice Runtime，tunnel／Trainer／MCP 由元件 controller 管理 |
+| [`listening_audio`](./listening_audio/) | 英日文直接朗讀、練習播放器與聽力考試的 bounded MCP adapter | TypeScript / Node.js | 需要 Listening Trainer `listening-trainer-v1` API；Trainer 呼叫獨立共用 Voice Runtime，tunnel／Trainer／MCP 由元件 controller 管理 |
 | [`project_reading`](./project_reading/) | explicit allowlist、多 root、預設唯讀，可明確啟用受限文字寫入的 workspace MCP | TypeScript / Node.js | 讀取 roots 與獨立 write policy；操作收據／audit 保存於 roots 外的 operator state |
 | [`codex_bridge`](./codex_bridge/) | ChatGPT MCP Apps 到本機 Codex App Server 的受控工作交接 | TypeScript / Node.js | 需要可執行且已登入的 Codex CLI、專案 allowlist 與專屬 tunnel id |
 | [`personal-asset-os`](./personal-asset-os/) | local-first 個人資產帳本、dashboard 與唯讀 MCP | Python / FastAPI / React / SQLite | 正式財務資料只存在 `%LOCALAPPDATA%\PersonalAssetOS`，不進 Git |
@@ -82,7 +82,7 @@ domain data 或 component lifecycle。
 
 - `OMI_search` 是 OMI backend 的薄 adapter，不持有市場資料或 freshness 邏輯。
 - `japanese_study` 是 Japanese Study Hub 的薄 adapter，不直接讀取教材、Anki 或 Hub database。
-- `listening_audio` 重用 `project_reading` 的 tunnel client 與 DPAPI key 儲存路徑；profile、PID 與 log 獨立，Trainer 持有考試與音訊資料。
+- `listening_audio` 重用 `project_reading` 的 tunnel client 與 DPAPI key 儲存路徑；profile、PID 與 log 獨立，Trainer 持有考試與音訊資料。獨立練習使用同一 Voice Runtime 與推論鎖，快取與考試資料分開，見 [PracticeAudio](listening_audio/docs/PracticeAudio.md)。
 - Listening Trainer 的中央語音預設呼叫 loopback Voice Runtime（`18890`），由 Voice Package 自有入口管理模型、registry、Python 與推論；MCP／Control Center 不接管共用引擎。語音離線會明確回報，但不阻擋 Trainer／MCP 的 liveness 與啟動。詳見元件 README。
 - `english_study` 是 English Study Hub 的獨立薄 adapter，不共用 Japanese Study 的 API、database、PID 或 port。
 - `OMI_search` 與 `Memory Core` 的部分 Windows lifecycle script 會重用

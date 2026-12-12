@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>聽力練習</title>
+<style>
+:root{color-scheme:light dark;--ink:#172c32;--soft:#556b70;--line:#dce5e5;--accent:#006d65;--tint:#def5ef;--paper:#fff}
+@media(prefers-color-scheme:dark){:root{--ink:#e3f1f0;--soft:#a3b8bb;--line:#36494b;--accent:#70e3c8;--tint:#123e38;--paper:#162324}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 system-ui,"Microsoft JhengHei",sans-serif}
+main{max-width:680px;margin:auto;padding:clamp(12px,4vw,24px)}
+header,.row,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+h1{font-size:18px;margin:0}#count{font-size:13px;color:var(--soft)}
+button,select,summary{cursor:pointer;font:inherit;font-size:14px;color:inherit}
+button,select{border:1px solid var(--line);background:var(--paper);border-radius:9px;padding:8px 11px;min-height:40px}
+button:hover:not(:disabled),summary:hover{color:var(--accent)}
+button:disabled,select:disabled{opacity:.48;cursor:default}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+#download{margin-left:auto;color:var(--accent);border:0;padding:6px}
+svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.8;vertical-align:-4px;margin-right:5px}
+audio{width:100%;display:block;margin:14px 0 12px;height:50px}
+.row{gap:7px}#speed{margin-left:auto}#loop[aria-pressed=true]{background:var(--tint);color:var(--accent);border-color:var(--accent)}
+details{margin-top:16px;border-top:1px solid var(--line);padding-top:12px}summary{color:var(--soft);width:fit-content}
+p{margin:12px 0 0;overflow-wrap:anywhere}#status{font-size:13px;color:var(--soft)}#status:empty{display:none}
+#lines p{display:flex;align-items:baseline;gap:12px;line-height:1.75;font-size:16px;white-space:pre-wrap}
+strong{color:var(--accent);font-size:13px;white-space:nowrap;font-weight:600}
+@media(max-width:340px){button,select{padding:6px 8px}svg{margin-right:2px}#count{display:none}}
+</style>
+</head>
+<body>
+<main>
+<header><h1 id="title">聽力練習</h1><span id="count"></span>
+<button id="download" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>下載 WAV</button></header>
+<audio controls preload="auto" aria-label="練習音檔"></audio>
+<div class="row">
+<button id="restart" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v6h6M4 10a8.5 8.5 0 1 1 0 5"/></svg>重播</button>
+<button id="loop" aria-pressed="false" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12V9q0-3 3-3h14l-3-3m3 3-3 3m4 3v3q0 3-3 3H4l3 3m-3-3 3-3"/></svg>循環</button>
+<select id="speed" aria-label="播放速度" disabled><option>0.75×</option><option>0.9×</option><option selected>1×</option><option>1.25×</option></select>
+</div>
+<p id="status" role="status">正在連接播放器…</p>
+<details hidden><summary>查看原文</summary><div id="lines"></div></details>
+</main>
+<!-- APP_SCRIPT -->
+</body>
+</html>

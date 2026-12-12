@@ -53,6 +53,8 @@ try {
     $trainerChildPath = Join-Path $testRoot 'fake-trainer-child.js'
     New-Item -ItemType Directory -Force -Path (Join-Path $testRoot 'ui'),(Join-Path $testRoot 'dist\ui') | Out-Null
     [IO.File]::WriteAllText((Join-Path $testRoot 'ui\question-download.html'), '<html>test</html>', $utf8)
+    [IO.File]::WriteAllText((Join-Path $testRoot 'ui\practice.html'), '<html>test</html>', $utf8)
+    [IO.File]::WriteAllText((Join-Path $testRoot 'dist\ui\practice.html'), '<html>test</html>', $utf8)
     [IO.File]::WriteAllText((Join-Path $testRoot 'dist\ui\question-download.html'), '<html>test</html>', $utf8)
     $trainerRunnerPath = Join-Path $testRoot 'fake-trainer-runner.js'
     $mcpEntryPath = Join-Path $testRoot 'dist\src\http-main.js'

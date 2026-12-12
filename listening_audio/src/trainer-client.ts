@@ -2,9 +2,9 @@ import type { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
 import type { Config } from "./config.js";
 import { ListeningError } from "./errors.js";
-import { answerResult, completedResult, examResult, healthResult, safeQuestion, setId, id, answerInput } from "./schemas.js";
+import { clipId, clipResult, generateInput, answerResult, completedResult, examResult, healthResult, safeQuestion, setId, id, answerInput } from "./schemas.js";
 export const PREFIX = "/api/listening/v1";
-const codes = new Set(["INVALID_SET", "INVALID_QUESTION", "INVALID_ANSWER", "INVALID_REQUEST", "SET_CONFLICT", "SUBMISSION_CONFLICT",
+const codes = new Set(["TEXT_TOO_LONG", "INVALID_SET", "INVALID_QUESTION", "INVALID_ANSWER", "INVALID_REQUEST", "SET_CONFLICT", "SUBMISSION_CONFLICT",
   "ANSWER_CONFLICT", "EXAM_NOT_FOUND", "AUDIO_NOT_FOUND", "AUDIO_STALE", "AUDIO_INVALID", "AUDIO_TOO_LARGE", "TTS_NOT_READY",
   "TTS_GENERATION_FAILED", "BUSY", "STORAGE_ERROR", "METHOD_NOT_ALLOWED", "ATTEMPT_NOT_FOUND", "ATTEMPT_COMPLETED"]);
 export class TrainerClient {
@@ -50,6 +50,29 @@ export class TrainerClient {
     const result = schema.safeParse(data);
     if (!result.success) throw new ListeningError("TRAINER_INVALID_RESPONSE");
     return result.data;
+  }
+  async generate(input: z.infer<typeof generateInput>) {
+    if (input.segments && (input.text || input.voice || input.spokenText)) throw new ListeningError("INVALID_REQUEST");
+    const lines = input.segments ?? (input.text ? [{
+      voice: input.voice ?? "female", text: input.text, spokenText: input.spokenText
+    }] : []);
+    if (!lines.length) throw new ListeningError("INVALID_REQUEST");
+    const displayLength = lines.reduce((sum, s) => sum + s.text.length, 0);
+    const spokenLength = lines.reduce((sum, s) => sum + (s.spokenText ?? s.text).length, 0);
+    if (Math.max(displayLength, spokenLength) > this.config.maxTextLength) throw new ListeningError("TEXT_TOO_LONG");
+    const result = this.parse(clipResult, await this.request("/practice", "POST", input, false, this.config.timeoutMs));
+    const expected = lines.map(({voice, text}) => ({voice, text}));
+    if (result.language !== input.language || (result.state === "ready" && !isDeepStrictEqual(result.segments, expected)))
+      throw new ListeningError("TRAINER_INVALID_RESPONSE");
+    return result;
+  }
+  async clip(key: string) {
+    const result = this.parse(clipResult, await this.request("/practice/" + clipId.parse(key)));
+    if (result.audioId !== key) throw new ListeningError("TRAINER_INVALID_RESPONSE");
+    return result;
+  }
+  async clipAudio(key: string) {
+    return await this.request("/practice/" + clipId.parse(key) + "/audio", "GET", undefined, true) as Buffer;
   }
   async health() { return this.parse(healthResult, await this.request("/health", "GET", undefined, false, 5000)); }
   async create(input: unknown) { return this.parse(examResult, await this.request("/exams", "POST", input)); }

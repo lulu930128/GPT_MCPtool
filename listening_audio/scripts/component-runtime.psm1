@@ -495,7 +495,16 @@ function Assert-ListeningAudioSourceReady {
     $artifact = Get-Item -LiteralPath $Context.mcpEntry
     $uiArtifact = Join-Path $Context.projectRoot "dist\ui\question-download.html"
     if (-not (Test-Path -LiteralPath $uiArtifact -PathType Leaf)) { throw "BUILD_STALE: Download UI missing; run npm run build." }
+    $player = Join-Path $Context.projectRoot "dist\ui\practice.html"
+    if ((Test-Path -LiteralPath (Join-Path $Context.projectRoot "ui\practice.html")) -and
+        -not (Test-Path -LiteralPath $player -PathType Leaf)) {
+        throw "BUILD_STALE: Practice UI missing; run npm run build."
+    }
     $newestUi = Get-ChildItem -LiteralPath (Join-Path $Context.projectRoot "ui") -File -Recurse | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    if ($null -ne $newestUi -and (Test-Path -LiteralPath $player -PathType Leaf) -and
+        $newestUi.LastWriteTimeUtc -gt (Get-Item -LiteralPath $player).LastWriteTimeUtc) {
+        throw "BUILD_STALE: Practice UI is newer than dist; run npm run build."
+    }
     if ($null -ne $newestUi -and $newestUi.LastWriteTimeUtc -gt (Get-Item -LiteralPath $uiArtifact).LastWriteTimeUtc) {
         throw "BUILD_STALE: Download UI is newer than dist; run npm run build."
     }

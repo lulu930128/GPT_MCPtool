@@ -4,6 +4,23 @@ import type { Config } from "./config.js";
 export const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/);
 export const setId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{2,80}$/);
 export const questionInput = z.object({ setId, questionId: id }).strict();
+export const clipId = z.string().regex(/^[0-9a-f]{64}$/);
+export const clipInput = z.object({ audioId: clipId }).strict();
+const voice = z.enum(["female", "male", "narrator"]);
+const line = z.string().trim().min(1).max(2000).refine(s => !/[\x00\ud800-\udfff]/u.test(s));
+const segment = z.object({ voice, text: line, spokenText: line.optional() }).strict();
+export const generateInput = z.object({
+  language: z.enum(["en", "ja"]), text: line.optional(), voice: voice.optional(),
+  spokenText: line.optional(), segments: z.array(segment).min(1).max(40).optional()
+}).strict();
+const clipBase = z.object({ ok: z.literal(true), audioId: clipId, language: z.enum(["en", "ja"]),
+  reused: z.boolean().optional() });
+export const clipResult = z.discriminatedUnion("state", [
+  clipBase.extend({ state: z.literal("generating") }),
+  clipBase.extend({ state: z.literal("ready"), durationMs: z.number().int().positive(),
+    bytes: z.number().int().min(44).max(12 * 1024 * 1024),
+    segments: z.array(z.object({ voice, text: line }).strip()).min(1).max(40) })
+]);
 export const typedAnswer = z.object({ type: z.enum(["single_choice", "multiple_choice", "text", "number", "matching"]),
   value: z.union([z.string().max(1000), z.array(z.string().max(40)).max(20), z.record(z.string().max(40), z.string().max(40)).refine(v => Object.keys(v).length <= 20)]) }).strict();
 export const answerInput = z.object({ setId, attemptId: id, submissionId: id,

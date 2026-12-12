@@ -12,7 +12,11 @@ MCP client → listening_audio → Listening Trainer /api/listening/v1
 - Japanese/English Study：各自長期 learning state；本元件不直寫兩者 DB。
 - Control Center：協調 Trainer／MCP／tunnel lifecycle，不取得題目、模型設定或共用引擎 ownership。
 
-## 保存位置
+## 獨立練習
+
+Trainer 的 PracticeAudio 與舊考試共用 TtsManager、operation_lock 和 Voice Runtime。獨立練習的 WAV 與稿件保存在 Trainer 的 `data/audio/practice-v1.sqlite3`，按音檔 ID 驗證完整性，取回時不查 Voice Runtime。MCP 僅透過 Trainer HTTP 讀取。詳見 [PracticeAudio.md](PracticeAudio.md)。
+
+## 考試保存位置
 
 Adapter 不保存 exam/session/audio。Trainer 使用 `data/listening-v1.sqlite3` 保存不可變
 normalized exam 與提交結果，使用 `data/audio/listening-v1/` 保存可重建音檔。

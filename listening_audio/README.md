@@ -3,8 +3,16 @@
 本機日文與英文聽力 MCP Adapter。沿用 Listening Trainer 的 schema、GPT-SoVITS profile
 與合成流程；Trainer 預設呼叫共用 Voice Runtime。不複製模型、不直接讀寫 Trainer 資料，也不保存長期學習紀錄。
 
-目前版本 `0.2.0`，MCP contract `listening-audio-v2`，Trainer contract
-`listening-trainer-v1`。支援日文 schema 1.2 與英文 schema 2.0。提供六個資料工具、一個下載測試 render tool 與唯讀 WAV resource。
+原始碼版本 `0.3.0`，MCP contract `listening-audio-v3`，Trainer contract
+`listening-trainer-v1`。十個工具涵蓋直接朗讀、練習播放器、日文 schema 1.2 與英文 schema 2.0 考試。
+
+## 直接練聽力
+
+1. 呼叫 `listening_generate_audio`，傳入 `{"language":"en","text":"Where is the station?"}` 或分角色台詞。日文使用 `ja`。
+2. 收到 `generating` 時，隔幾秒用 `listening_get_audio` 和相同的 `audioId` 查詢。收到 `ready` 後以 `listening_render_audio` 開啟播放器。
+3. 播放、重播、調速、循環和展開原文都不需要重新合成。Host 需要支援 MCP App 資源讀取或下載。完整範例、保存方式及驗證見 [練習音檔契約](docs/PracticeAudio.md)。
+
+只用現有中央語音服務。新版 Trainer 需包含 `practice_audio.py` 且已重新載入，使用舊 Trainer 的健康狀態無法判斷是否支援新路由。更新前先確認兩個元件的版本。
 
 ## 啟動
 
@@ -53,7 +61,7 @@ $env:JLPT_VOICE_RUNTIME_URL = 'http://127.0.0.1:18890'
 同一 data directory 只執行一個 Trainer。MCP `/health` 提供 buildId，不會探測 Trainer；
 `listening_health` 才是跨服務唯讀探測。TTS listenerRunning 不能當成生成成功或音質證據。
 
-## 使用流程
+## 考試流程
 
 1. `listening_create_exam` 匯入完整 schema 1.2 題組，使用穩定 set ID。
 2. `listening_prepare_audio` 準備一題，可能啟動 Trainer 設定的 TTS profile。
@@ -99,7 +107,7 @@ npm run smoke:live
 - 同一對話的 AI 若負責出題，已知道答案；安全投影只能避免工具額外洩漏，不能清除模型上下文。
 - `text_options` 顯示日文選項；`audio_only` 隱藏選項文字，出題者必須將選項放入 audio_script。
 - 考試資料由 Trainer 的獨立 `listening-v1.sqlite3` 保存，不會自動出現在舊 Trainer UI 題庫。
-- 目前答後回傳正誤、正解、逐字稿與重點解析；英文 completed result 可由 caller 經 English Study 正式 preview/record 寫回；日文 Study 寫回尚未加入。
+- 目前答後回傳正誤、正解、逐字稿與重點解析；英文 completed result 可由 caller 經 English Study 正式 preview/record 寫回；日文由 caller 收齊同一次測驗所有批次，再經 Japanese Study 1.5.0 的 study_preview_listening_result 與 study_record_listening_result 依授權保存。Trainer 不主動寫回。
 - 一次準備一題。若客戶端 TIMEOUT，後端可能仍在合成；先查題目狀態，BUSY 時稍後重試。
 - 音質、口音與題目教學品質仍需人工聽感檢查；英文透過 schema 2.0 明確指定。
 
@@ -117,7 +125,7 @@ npm run test:runtime
 
 ## 中央語音服務與 health
 
-最小下載 Widget 使用 `listening_render_question`，操作與驗證方式見 [DownloadWidgetTest.md](docs/DownloadWidgetTest.md)。
+舊考題的最小下載 Widget 使用 `listening_render_question`，操作與驗證方式見 [DownloadWidgetTest.md](docs/DownloadWidgetTest.md)。
 目前是 host 相容性測試，尚未宣稱 ChatGPT 真實下載成功；不支援的 Client 會明確顯示狀態。
 
 Trainer 預設 `JLPT_TTS_MODE=central`、`JLPT_VOICE_RUNTIME_URL=http://127.0.0.1:18890`。
