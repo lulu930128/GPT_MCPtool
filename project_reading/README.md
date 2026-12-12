@@ -1,6 +1,16 @@
 # GPT Project Workspace MCP
 
-目前 source application 版本為 `2.0.0`，tool contract 為 `2026-11-20.1`。Workspace V2 支援 root 內的大檔文字、binary、Git 歷史與 SQLite 研究，規格、操作與部署界線見 [Project Workspace V2](docs/ProjectWorkspaceV2.md)。
+HTTP session 完全閒置 30 分鐘會在下次請求或每分鐘巡檢時回收。進行中的請求、SSE 串流、工具或資源讀取會保留到結束後再計時。客戶端正常結束時可送 MCP `DELETE`。舊 ID 收到 HTTP 404 時請重新 initialize。若寫入結果不明，請先用原 operation_id 查詢 `get_write_operation`，維護操作以原 requestId 查收據。
+
+本機 `/health` 的 `httpSessions` 和 `memory` 提供即時統計。正式 HTTP 程序每分鐘將記憶體、session 計數、程序與 build 識別寫入 `.tmp/http-runtime.jsonl`，滿 1 MiB 輪替，保留前一份 `.1`。紀錄不含 session ID、請求、檔案內容或憑證。正常退出和未捕捉例外會盡力記錄，原生 OOM 或外部強制終止可能只留下最後一筆心跳。隔離環境完成 build 後可執行 `node --expose-gc scripts/bench-http-sessions.mjs`，以加速時鐘測試 1,000 個未送 DELETE 的 session。
+
+目前 source application 版本為 `3.3.0`，tool contract 為 `2026-12-12.4`。首次了解專案用 `inspect_project`，追蹤定義與反向依賴用 `analyze_code`，合併 Git、關鍵字與執行中元件證據用 `investigate`。原 `/mcp` 保留完整工具，`/mcp/compact` 提供 12 個唯讀工具。
+
+大型專案先用 `investigate` 取得相關證據與缺口，再用 `analyze_code` 的 `nextCursor` 換檔案頁或 `resultCursor` 續看同頁明細。完整及 compact 共用分類、分頁、日誌投影與檔案政策。正式 PostgreSQL 僅支援 operator 已登錄的唯讀角色。設定、限制與查詢範例見 [V3](docs/ProjectWorkspaceV3.md) 和 [Runtime](docs/RuntimeDiagnostics.md)。
+
+`inspect_host` 預設只查 CPU、實體記憶體與 C、D 槽。傳入 `{"sections":["overview","display","network"]}` 可查硬體規格、GPU、螢幕與網卡。新增的 Windows x64 查詢使用鎖定版本的 `koffi` 與原生系統介面，首次換版請依 lockfile 安裝依賴後再建置。程序排名需要明確選取 `processes`。範例與限制見 [Project Workspace V3](docs/ProjectWorkspaceV3.md)。
+
+大檔文字、binary、Git 歷史與 SQLite 研究繼續沿用 [Project Workspace V2](docs/ProjectWorkspaceV2.md)。
 
 1.9.0 新增背景分段傳輸、串流 ZIP64、分頁 manifest、可重讀分段與到期清理，保留 1.8.0 小 ZIP 工具。實際採用仍須核對 runtime buildId 與更新 receipt，不能由 source 版本推定。Workspace root、asset scope 與 tool contract 仍依各自的安全契約演進。
 
@@ -28,7 +38,7 @@
 - `mcp_tools` → `C:\GPT_MCPtool`
 - `work` → `C:\work`
 
-Workspace 檔案工具接受可選的 `root`；省略時使用 `projects`。路徑仍必須相對於所選 root，不能傳入其他磁碟或任意絕對路徑。Runtime diagnostics 不接受 root 或檔案路徑。
+Workspace 檔案工具接受可選的 `root`；省略時使用 `projects`。路徑仍必須相對於所選 root，不能傳入其他磁碟或任意絕對路徑。固定網路與主機診斷不接受 root 或檔案路徑。調查工具讀取日誌與資料庫檔案大小時沿用 root 授權。
 
 額外 root 與 root-specific deny rule 屬於本機設定。可把
 `examples/tray-settings.example.json` 複製成 ignored 的
@@ -52,7 +62,7 @@ MCP 沒有 Git mutation 工具不代表 Codex 被禁止執行 Git；不新增任
 - `create_text_file`、`append_text_file`、`patch_text_file`、`update_json_value`、`make_directory`：只在有效 write policy 啟用時提供，寫入須明確指定 root、路徑與 operation_id。
 - `get_write_operation`：operate mode 的唯讀操作收據查詢，處理回應遺失與不確定結果。
 - `read_audio`：以 MCP AudioContent 回傳原始音訊；不提供自訂播放器或診斷卡，host 是否播放取決於其支援。
-- `workspace_info`：回傳目前 root allowlist、預設 root、限制與安全政策摘要。
+- `workspace_info`：回傳目前 root allowlist、預設 root、限制與安全政策摘要。寫入預設每次請求 2 MiB、單一 UTF-8 檔案 32 MiB。原 journal 持續保存收據與 audit，可依 UUID 查詢及重放。
 - `list_projects`：列出指定 root 的直接子資料夾，標示 README、AGENTS、git repo。
 - `project_context`：讀取某個專案的 README、AGENTS、package scripts、pyproject 等入口資訊摘要。
 - `list_dir`：受限目錄瀏覽，有深度與筆數上限。
@@ -104,7 +114,7 @@ TCP／DNS／HTTP 使用 Node API，Windows listener／PID／ping 使用固定 Sy
 | `inspect_port_owner` | `port`, `address?`, `maxResults?`, `timeoutMs?` | listener／PID／process image name；不是 executable path 或 lifecycle ownership 證明 |
 | `resolve_dns` | `hostname`, `family?`, `maxResults?`, `timeoutMs?` | A／AAAA；family=ipv4/ipv6/all；不讀 hosts file，IP literal 直接回傳 |
 | `ping_host` | `host`, `timeoutMs?` | 單次 ICMP probe、exitCode、bounded output；exitCode=0 不等於 echo 成功 |
-| `http_health_check` | `url`, `timeoutMs?`, `maxBodyBytes?` | HTTP(S) GET、statusCode、healthy、bounded bodyPreview |
+| `http_health_check` | `url`, `timeoutMs?`, `maxBodyBytes?`, `contract?`, `projection?` | GET。舊 2xx 語意見 `httpHealthy`，另查 `transport` 和 `application.state`。健康欄位投影上限 256 KiB，不回傳本文。 |
 
 `timeoutMs` 預設 3000，範圍 100–10000；`maxResults` 預設 50、最高 100；HTTP body 預設
 1024 bytes、最高 16384 bytes，可設 0；header cap 為 8192 bytes。同一 runtime 最多八個進行中的
@@ -299,7 +309,7 @@ npm run smoke:http
 npm run smoke:roots
 ```
 
-V2 的正式驗證使用已設定的 MCP 連線，讀取 `workspace_runtime_status`，以本次 Control Center 收據比對 running buildId，再呼叫[兩個 find_files 案例](docs/ChatGPT-Setup.md#連上後可以這樣問-chatgpt)。`scripts/smoke-live-mcp.mjs` 與 `scripts/smoke-live-diagnostics.mjs` 內的版本斷言適用於歷史版本 1.7.0。
+V2 的正式驗證使用已設定的 MCP 連線，讀取 `workspace_runtime_status`，以本次 Control Center 收據比對 running buildId，再呼叫[兩個 find_files 案例](docs/ChatGPT-Setup.md#連上後可以這樣問-chatgpt)。`npm run smoke:live` 和 `npm run smoke:live:diagnostics` 透過既有認證比對 package、dist 與完整和精簡入口。
 
 不要用 `npm start` 或 `node C:\GPT_MCPtool\project_reading\dist\src\http-main.js` 當一次性驗證命令；那是長駐 server，會持續等待 ChatGPT 或 tunnel 連線。
 

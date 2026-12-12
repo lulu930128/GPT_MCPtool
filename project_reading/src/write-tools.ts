@@ -70,7 +70,6 @@ export class WorkspaceWriter {
         if (previous.policy_digest !== this.config.writePolicy.digest) throw new WorkspaceWriteError("OPERATION_POLICY_CHANGED");
         return previous.status === "pending" ? unknownResult(operationId) : { ...previous.result!, replayed: true };
       }
-      await journal.ensureCapacity(payloadBytes);
       receipt = { version: 1, operation_id: operationId, request_digest: requestDigest,
         policy_digest: this.config.writePolicy.digest!, status: "pending", charged_bytes: payloadBytes };
       await journal.begin(receipt);
@@ -163,31 +162,28 @@ export class WorkspaceWriter {
         text = before.text;
         const input = args as WriteInputs["patch_text_file"];
         for (const operation of input.operations) {
-          const count = text.split(operation.find).length - 1;
-          if (!count) throw new WorkspaceWriteError("PATCH_TARGET_NOT_FOUND");
-          if (count !== operation.expected_count) throw new WorkspaceWriteError("PATCH_TARGET_NOT_UNIQUE");
-          text = text.split(operation.find).join(operation.replace);
-          if (Buffer.byteLength(text) > maxFileBytes) throw new WorkspaceWriteError("PAYLOAD_TOO_LARGE");
+          text = applyPatch(text, operation, maxFileBytes);
         }
         details = { operations_applied: input.operations.length, diff: boundedDiff(before.text, text) };
       } else {
         const input = args as WriteInputs["update_json_value"];
         if (path.extname(args.path).toLowerCase() !== ".json") throw new WorkspaceWriteError("UNSUPPORTED_FILE_TYPE");
         validateJsonField(rules, input.json_pointer, input.value);
-        const update = updateJson(before.text, input.json_pointer, input.value);
+        const update = updateJson(before.text, input.json_pointer, input.value, maxFileBytes);
         text = update.text;
         details = { json_pointer: input.json_pointer, ...boundedValue("old_value", update.oldValue),
           ...boundedValue("new_value", input.value), formatting: "preserve-indent-newline-bom; JSON reserialized" };
       }
     }
+    if (Buffer.byteLength(text) > maxFileBytes) throw new WorkspaceWriteError("PAYLOAD_TOO_LARGE");
     const bytes = Buffer.from(text, "utf8");
     // Reject unpaired surrogates rather than silently replacing user characters.
     if (decodeUtf8(bytes) !== text) throw new WorkspaceWriteError("UNSUPPORTED_FILE_TYPE");
-    if (bytes.length > maxFileBytes) throw new WorkspaceWriteError("PAYLOAD_TOO_LARGE");
     validateStructuredText(args.path, text);
     const changed = !before || !bytes.equals(before.bytes);
+    const digest = before && !changed ? before.sha256 : sha256(bytes);
     return { target, before, bytes, result: { changed, created: !before, old_sha256: before?.sha256 ?? null,
-      new_sha256: sha256(bytes), sha256: sha256(bytes), new_size: bytes.length, ...details } };
+      new_sha256: digest, sha256: digest, new_size: bytes.length, ...details } };
   }
 
   private async recheck(prepared: PreparedWrite, args: WriteInputs[WriteTool]): Promise<void> {
@@ -262,26 +258,52 @@ function boundedDiff(before: string, after: string) {
     after: after.slice(start, start + 1024), truncated: start > 0 || Math.max(before.length, after.length) > start + 1024 };
 }
 
+function applyPatch(text: string, operation: WriteInputs["patch_text_file"]["operations"][number], maxBytes: number): string {
+  const { find, replace, expected_count: expected } = operation;
+  const parts: string[] = [];
+  let cursor = 0;
+  let offset = text.indexOf(find);
+  if (offset === -1) throw new WorkspaceWriteError("PATCH_TARGET_NOT_FOUND");
+  while (offset !== -1) {
+    if (parts.length === expected) throw new WorkspaceWriteError("PATCH_TARGET_NOT_UNIQUE");
+    parts.push(text.slice(cursor, offset));
+    cursor = offset + find.length;
+    offset = text.indexOf(find, cursor);
+  }
+  if (parts.length !== expected) throw new WorkspaceWriteError("PATCH_TARGET_NOT_UNIQUE");
+  // Each UTF-16 code unit consumes at least one UTF-8 byte. Reject explosive
+  // substitutions before allocating the joined string, then check exact bytes.
+  if (text.length + expected * (replace.length - find.length) > maxBytes) {
+    throw new WorkspaceWriteError("PAYLOAD_TOO_LARGE");
+  }
+  parts.push(text.slice(cursor));
+  const result = parts.join(replace);
+  if (Buffer.byteLength(result) > maxBytes) throw new WorkspaceWriteError("PAYLOAD_TOO_LARGE");
+  return result;
+}
+
 function parseJson(text: string): unknown {
   try { return JSON.parse(text.replace(/^\uFEFF/, "")); }
   catch { throw new WorkspaceWriteError("PARSE_ERROR"); }
 }
 
-function updateJson(original: string, pointer: string, value: unknown) {
+function updateJson(original: string, pointer: string, value: unknown, maxBytes: number) {
   const parts = parseJsonPointer(pointer);
   const document = parseJson(original);
-  assertJsonUpdateSafe(original, document);
+  assertJsonUpdateSafe(original);
   let parent = document;
   for (const part of parts.slice(0, -1)) parent = ownValue(parent, part);
   const key = parts.at(-1)!;
   const oldValue = ownValue(parent, key);
   if (JSON.stringify(oldValue) === JSON.stringify(value)) return { text: original, oldValue };
   (parent as Record<string, unknown>)[key] = value;
-  assertJsonValuesSafe(document);
   const indent = original.match(/(?:\r?\n)([ \t]+)"/)?.[1] ?? (original.includes("\n") ? "  " : undefined);
   const eol = original.includes("\r\n") ? "\r\n" : "\n";
+  const bom = original.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const tail = original.endsWith("\n") ? eol : "";
+  assertJsonOutputFits(document, indent?.slice(0, 10) ?? "", eol, maxBytes - Buffer.byteLength(bom + tail));
   const serialized = JSON.stringify(document, null, indent).replaceAll("\n", eol);
-  return { text: `${original.startsWith("\uFEFF") ? "\uFEFF" : ""}${serialized}${original.endsWith("\n") ? eol : ""}`, oldValue };
+  return { text: `${bom}${serialized}${tail}`, oldValue };
 }
 
 function ownValue(parent: unknown, key: string): unknown {
@@ -295,41 +317,54 @@ function validateStructuredText(filename: string, text: string): void {
   if (extension === ".json") parseJson(text);
   if (extension === ".jsonl") {
     if (text && !text.endsWith("\n")) throw new WorkspaceWriteError("VALIDATION_FAILED", "JSONL records must end with a newline.");
-    if (text) for (const line of text.replace(/^\uFEFF/, "").split(/\r?\n/).slice(0, -1)) parseJson(line);
+    for (let start = 0; start < text.length;) {
+      const end = text.indexOf("\n", start);
+      parseJson(text.slice(start, end));
+      start = end + 1;
+    }
   }
 }
 
 /** Prevent JSON reserialization from silently dropping duplicate keys or rounding large integers. */
-function assertJsonUpdateSafe(source: string, document: unknown): void {
-  assertJsonValuesSafe(document);
-  const tokens = source.match(/"(?:\\.|[^"\\])*"|[{}\[\],:]|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null/g) ?? [];
-  let index = 0;
-  function visit(): void {
-    const token = tokens[index++];
+function assertJsonUpdateSafe(source: string): void {
+  // The document already parsed successfully. Read tokens on demand rather
+  // than materializing an array for a whole file or backtracking over strings.
+  const tokens = /[{}\[\],:"]|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null/g;
+  const stringBoundary = /["\\]/g;
+  function next(): string {
+    const token = tokens.exec(source)!;
+    if (token[0] !== '"') return token[0];
+    stringBoundary.lastIndex = tokens.lastIndex;
+    while (stringBoundary.exec(source)![0] === "\\") stringBoundary.lastIndex += 1;
+    tokens.lastIndex = stringBoundary.lastIndex;
+    return source.slice(token.index, tokens.lastIndex);
+  }
+  function visit(token: string, depth: number): void {
+    if (depth > 64) throw new WorkspaceWriteError("VALIDATION_FAILED", "JSON updates require bounded nesting.");
     if (token === "{") {
       const keys = new Set<string>();
-      while (tokens[index] !== "}") {
-        const key = JSON.parse(tokens[index++]) as string;
+      for (let property = next(); property !== "}"; property = next()) {
+        const key = JSON.parse(property) as string;
         if (keys.has(key)) throw new WorkspaceWriteError("VALIDATION_FAILED", "JSON updates reject duplicate object keys.");
         keys.add(key);
-        index++;
-        visit();
-        if (tokens[index] === ",") index++;
+        next(); // Colon
+        visit(next(), depth + 1);
+        if (next() === "}") break;
       }
-      index++;
     } else if (token === "[") {
-      while (tokens[index] !== "]") {
-        visit();
-        if (tokens[index] === ",") index++;
+      for (let item = next(); item !== "]"; item = next()) {
+        visit(item, depth + 1);
+        if (next() === "]") break;
       }
-      index++;
-    } else if (token && /^-?[0-9]/.test(token)) {
-      if (token.length > 128 || normalizedDecimal(token) !== normalizedDecimal(JSON.stringify(Number(token)))) {
+    } else if (/^-?[0-9]/.test(token)) {
+      const number = Number(token);
+      if (token.length > 128 || !Number.isFinite(number) || (Number.isInteger(number) && !Number.isSafeInteger(number)) ||
+          normalizedDecimal(token) !== normalizedDecimal(JSON.stringify(number))) {
         throw new WorkspaceWriteError("VALIDATION_FAILED", "JSON updates reject numbers that would change during reserialization.");
       }
     }
   }
-  visit();
+  visit(next(), 0);
 }
 
 function normalizedDecimal(token: string): string {
@@ -342,13 +377,41 @@ function normalizedDecimal(token: string): string {
   return `${coefficient.startsWith("-") ? "-" : ""}${digits}e${power}`;
 }
 
-function assertJsonValuesSafe(document: unknown): void {
-  const pending: Array<{ value: unknown; depth: number }> = [{ value: document, depth: 0 }];
-  while (pending.length) {
-    const { value, depth } = pending.pop()!;
+function assertJsonOutputFits(document: unknown, indent: string, eol: string, remaining: number): void {
+  function charge(bytes: number): void {
+    remaining -= bytes;
+    if (remaining < 0) throw new WorkspaceWriteError("PAYLOAD_TOO_LARGE");
+  }
+  function visit(value: unknown, depth: number): void {
     if (depth > 64 || (typeof value === "number" && (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value))))) {
       throw new WorkspaceWriteError("VALIDATION_FAILED", "JSON updates require bounded nesting and lossless integer values.");
     }
-    if (value && typeof value === "object") for (const child of Object.values(value)) pending.push({ value: child, depth: depth + 1 });
+    if (value === null || typeof value !== "object") {
+      charge(Buffer.byteLength(JSON.stringify(value)));
+      return;
+    }
+    charge(2); // Opening and closing braces or brackets.
+    let first = true;
+    function beforeChild(): void {
+      if (!first) charge(1); // Comma
+      first = false;
+      if (indent) charge(eol.length + indent.length * (depth + 1));
+    }
+    if (Array.isArray(value)) {
+      for (const child of value) {
+        beforeChild();
+        visit(child, depth + 1);
+      }
+    } else {
+      const record = value as Record<string, unknown>;
+      for (const key in record) {
+        if (!Object.hasOwn(record, key)) continue;
+        beforeChild();
+        charge(Buffer.byteLength(JSON.stringify(key)) + (indent ? 2 : 1));
+        visit(record[key], depth + 1);
+      }
+    }
+    if (indent && !first) charge(eol.length + indent.length * depth);
   }
+  visit(document, 0);
 }

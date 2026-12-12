@@ -123,9 +123,12 @@ state directory 保存 `operations/<uuid>.json`、`write-audit.jsonl` 與 lock�
 
 若使用多種 launcher 或切換封裝環境，operator 應把已確認的實體 state 位置保存在本機 `writeStateDirectory`，讓不同 launcher 使用同一份收據。不得透過改成空資料夾來繞過原 state 的故障；本修正不搬移、不刪除既有 state。
 
-成功、no-op 與進入 writer 後的拒絕都有 audit。未啟用 writer、MCP schema／transport 拒絕、payload 超限、lock 或 journal 容量拒絕可能尚未建立收據；caller 仍取得明確錯誤。state/audit 無法保存時不會開始新的檔案提交，提交後失敗則回報 unknown。
+成功、no-op 與建立 pending 收據後的拒絕都會嘗試寫入 audit。未啟用 writer、MCP schema／transport 拒絕、payload 超限或 lock 忙碌可能尚未建立收據。state/audit 無法保存時不會開始新的檔案提交，提交後失敗則回報 unknown。
 
-預設上限：256 KiB request、2 MiB target file、2,048 個 receipts、64 MiB 累計接受的 request bytes、32 MiB state。容量包含失敗與 pending 操作的收據預算；到達上限會停止寫入，無自動刪檔／輪替。這些限制控制 writer 的增長，不是整個 workspace 的磁碟配額。
+- `maxPayloadBytes` 預設與最高為 2 MiB（2,097,152 bytes），計算套用參數預設值、正規化並序列化後的完整 `{tool,args}` JSON UTF-8 bytes，包含 JSON escaping。Streamable HTTP 的完整 JSON-RPC body 上限為 4 MiB，超限回 HTTP 413。STDIO 沿用逐行 JSON-RPC，寫入程序同樣檢查 payload bytes。
+- `maxFileBytes` 預設與最高為 32 MiB（33,554,432 bytes），涵蓋現有 UTF-8 檔案與寫入結果。可用多次受控 append 寫到這個檔案上限，每次 append 仍需符合單次請求上限。Operator 可明確指定較低的單次上限，`workspace_info.writeCapabilities.limits` 會公布實際生效值。
+- V1 policy 仍接受 `maxOperations`、`maxWrittenBytes`、`maxStateBytes`，讀取時忽略這三個歷史欄位。保留現有 policy 檔可維持綁定原 policy digest 的操作 ID 重放。
+- Journal 以 operation ID 直接讀取收據，單一收據上限仍為 64 KiB。Audit 追加前檢查既有檔案最後一個 byte，完整保留歷史收據與 audit。磁碟或 I/O 故障仍依現行錯誤及恢復流程處理。
 
 發生 stale lock、pending receipt 或損壞 audit 尾端時：
 
@@ -134,7 +137,7 @@ state directory 保存 `operations/<uuid>.json`、`write-audit.jsonl` 與 lock�
 3. 備份受保護的 state，對照 audit／receipt 與實際目標 hash，人工判定操作結果；保留原 operation ID 的去重紀錄。
 4. 只清理已確認失去 owner 的 lock／本工具 temp，修復 journal 後再 reload。
 
-不要刪除整個 state directory 來修復 quota 或 pending；這會失去去重依據。第一版沒有 MCP journal 維修、已提交修改的自動回滾或任意檔案刪除工具。
+保留既有 state directory 與去重紀錄，依上述流程處理 pending。MCP journal 維修與已提交修改的回滾由 operator 處理。
 
 ## 適用邊界與驗證
 

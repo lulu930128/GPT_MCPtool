@@ -5,7 +5,8 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 
 const endpoint = new URL(process.env.WORKSPACE_MCP_SMOKE_URL || "http://127.0.0.1:18787/mcp");
 const token = process.env.WORKSPACE_MCP_SMOKE_TOKEN;
-const client = new Client({ name: "diagnostics-live-smoke", version: "1.7.0" });
+const pkg = JSON.parse(await fs.readFile(new URL("../package.json", import.meta.url), "utf8"));
+const client = new Client({ name: "diagnostics-live-smoke", version: pkg.version });
 const transport = new StreamableHTTPClientTransport(endpoint, {
   requestInit: { headers: token ? { authorization: `Bearer ${token}` } : {} },
 });
@@ -18,7 +19,7 @@ const call = async (name, args) => {
 try {
   await client.connect(transport);
   const { tools } = await client.listTools();
-  const expected = ["check_tcp_port", "list_listening_ports", "inspect_port_owner", "resolve_dns", "ping_host", "http_health_check"];
+  const expected = ["check_tcp_port", "list_listening_ports", "inspect_port_owner", "resolve_dns", "ping_host", "http_health_check", "inspect_host"];
   for (const name of expected) {
     const tool = tools.find((item) => item.name === name);
     assert.ok(tool, `${name} not loaded`);
@@ -28,14 +29,51 @@ try {
   }
   const info = await call("workspace_info", {});
   const build = JSON.parse(await fs.readFile(new URL("../dist/build-info.json", import.meta.url), "utf8"));
-  assert.equal(info.applicationVersion, "1.7.0");
-  assert.equal(info.toolContractVersion, "2026-10-13.3");
+  assert.equal(info.applicationVersion, pkg.version);
+  assert.equal(info.toolContractVersion, pkg.toolContractVersion);
   assert.equal(info.buildId, build.buildId, "Runtime did not adopt current build");
   assert.ok(Date.parse(info.runtimeStartedAt) >= Date.parse(build.buildTime));
   if (process.env.WORKSPACE_MCP_SMOKE_PREVIOUS_STARTED_AT) {
     assert.notEqual(info.runtimeStartedAt, process.env.WORKSPACE_MCP_SMOKE_PREVIOUS_STARTED_AT);
   }
-  assert.equal(tools.length, info.writeCapabilities.enabled ? 41 : 35);
+  assert.equal(tools.length, info.writeCapabilities.enabled ? 63 : 57);
+  for (const [name,fields] of Object.entries({
+    analyze_code:["cursor","pageFiles"],investigate:["mapping","logs","host","databaseFile"],
+    inspect_runtime:["database","windows","container"],inspect_git:["cursor"],http_health_check:["projection","contract"],
+  })) {
+    const schema = tools.find(t => t.name === name)?.inputSchema;
+    for (const key of fields) assert.ok(schema?.properties[key],name + "." + key);
+  }
+  const compact = new Client({ name:"workspace-compact-smoke", version:pkg.version });
+  try {
+    await compact.connect(new StreamableHTTPClientTransport(new URL(endpoint.href+"/compact"),{
+      requestInit: { headers: token ? { authorization: "Bearer "+token } : {} },
+    }));
+    const catalog=(await compact.listTools()).tools;
+    assert.equal(catalog.length,12);
+    for (const name of ["analyze_code","investigate","inspect_git"]) {
+      assert.deepEqual(catalog.find(t=>t.name===name)?.inputSchema,tools.find(t=>t.name===name)?.inputSchema);
+    }
+    const probe=await compact.callTool({name:"workspace_info",arguments:{}});
+    assert.equal(probe.structuredContent?.toolProfile,"compact");
+    assert.equal(probe.structuredContent?.buildId,info.buildId);
+    console.log(JSON.stringify({compactTools:catalog.length,matchedSchemas:3}));
+  } finally { await compact.close(); }
+  const snapshot = await call("inspect_host", {});
+  if (process.platform === "win32" && process.arch === "x64") {
+    const sections = ["hardware", "gpu", "storage", "display", "network", "peripherals", "power", "processes"];
+    const extended = await call("inspect_host", { sections, detail: "summary" });
+    for (const key of sections) assert.ok(["OK", "PARTIAL", "UNAVAILABLE"].includes(extended[key]?.status), key);
+    assert.ok(extended.hardware.processors?.length > 0);
+    assert.ok(extended.power.system.uptimeSeconds >= 0);
+    assert.doesNotMatch(JSON.stringify(extended), /"(serialNumber|macAddress|ipAddress|commandLine|deviceId|pnpDeviceId|executablePath)":/i);
+    console.log(JSON.stringify({ sections: Object.fromEntries(sections.map(key => [key, extended[key].status])) }));
+  }
+  assert.equal(snapshot.cpu.status, "OK");
+  assert.ok(snapshot.memory.totalBytes > 0);
+  for (const disk of [snapshot.disks.C, snapshot.disks.D]) {
+    assert.ok(disk.status === "OK" ? disk.totalBytes > 0 : disk.reason);
+  }
   // Probes observe the managed listener, never start a replacement server.
   const host = endpoint.hostname.replace(/^\[|\]$/g, "");
   const port = Number(endpoint.port || (endpoint.protocol === "https:" ? 443 : 80));
@@ -62,6 +100,9 @@ try {
   const health = await call("http_health_check", { url: new URL("/health", endpoint).href, maxBodyBytes: 256 });
   assert.equal(health.statusCode, 200);
   assert.equal(health.healthy, true);
+  const projection=await call("http_health_check",{url:new URL("/health",endpoint).href,projection:"health",contract:"ok"});
+  assert.equal(projection.application.state,"HEALTHY");
+  assert.equal(projection.bodyPreview,"");
   const missing = await call("http_health_check", { url: new URL("/diagnostics-smoke-not-found", endpoint).href });
   assert.equal(missing.statusCode, 404);
   assert.equal(missing.healthy, false);

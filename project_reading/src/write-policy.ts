@@ -7,7 +7,9 @@ import type { WorkspaceRootConfig } from "./config.js";
 import { isWithinRoot, validateWriteRelativePath, inspectWritePath, inspectOperatorStatePath } from "./path-guard.js";
 import { WorkspaceWriteError } from "./write-errors.js";
 import { readUtf8Snapshot } from "./text-snapshot.js";
+import { MAX_WRITE_PAYLOAD_BYTES } from "./write-inputs.js";
 
+const MAX_WRITE_FILE_BYTES = 32 * 1024 * 1024;
 export const WRITE_TOOLS = ["create_text_file", "append_text_file", "patch_text_file", "update_json_value", "make_directory"] as const;
 export type WriteTool = typeof WRITE_TOOLS[number];
 const operationSchema = z.enum(WRITE_TOOLS);
@@ -17,7 +19,7 @@ const fieldSchema = z.object({
   enum: z.array(z.unknown()).min(1).max(64).optional(),
   minimum: z.number().finite().optional(),
   maximum: z.number().finite().optional(),
-  maxLength: z.number().int().nonnegative().max(262144).optional(),
+  maxLength: z.number().int().nonnegative().max(MAX_WRITE_PAYLOAD_BYTES).optional(),
 }).strict().superRefine((field, ctx) => {
   const numeric = field.type === "number" || field.type === "integer";
   if ((!numeric && (field.minimum !== undefined || field.maximum !== undefined)) ||
@@ -40,12 +42,13 @@ export const writePolicySchema = z.object({
   rules: z.array(ruleSchema).max(128).default([]),
   deny: z.array(z.object({ root: z.string(), path: pathSchema }).strict()).max(128).default([]),
   limits: z.object({
-    maxPayloadBytes: z.number().int().min(1).max(262144).default(262144),
-    maxFileBytes: z.number().int().min(1).max(8388608).default(2097152),
-    maxOperations: z.number().int().min(1).max(10000).default(2048),
-    maxWrittenBytes: z.number().int().min(1).max(1073741824).default(67108864),
-    maxStateBytes: z.number().int().min(65536).max(268435456).default(33554432),
-  }).strict().default({}),
+    maxPayloadBytes: z.number().int().min(1).max(MAX_WRITE_PAYLOAD_BYTES).default(MAX_WRITE_PAYLOAD_BYTES),
+    maxFileBytes: z.number().int().min(1).max(MAX_WRITE_FILE_BYTES).default(MAX_WRITE_FILE_BYTES),
+    // Accept version 1 operator policies verbatim so their receipt policy digests remain valid.
+    maxOperations: z.number().int().min(1).max(10000).optional(),
+    maxWrittenBytes: z.number().int().min(1).max(1073741824).optional(),
+    maxStateBytes: z.number().int().min(65536).max(268435456).optional(),
+  }).strict().default({}).transform(({ maxPayloadBytes, maxFileBytes }) => ({ maxPayloadBytes, maxFileBytes })),
 }).strict();
 export type WritePolicyDocument = z.infer<typeof writePolicySchema>;
 export type WriteRule = z.infer<typeof ruleSchema>;
@@ -202,5 +205,5 @@ export async function writeCapabilities(policy: WritePolicy) {
   return { enabled, reason, policyVersion: policy.document?.version ?? null,
     defaultRootAccess: policy.document?.defaultRootAccess ?? "read-only",
     policyDigest: policy.digest ?? null, tools: enabled ? [...WRITE_TOOLS, "get_write_operation"] : [],
-    rules: policy.document?.rules ?? [], limits: policy.document?.limits ?? null };
+    rules: policy.document?.rules ?? [], limits: enabled ? policy.document!.limits : null };
 }

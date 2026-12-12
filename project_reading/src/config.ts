@@ -1,3 +1,5 @@
+import { loadReaders, type Readers } from "./postgres-reader.js";
+import { loadDescriptors, type Descriptor } from "./runtime-observations.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { loadWritePolicy, type WritePolicy } from "./write-policy.js";
@@ -66,6 +68,8 @@ export const DEFAULT_DENY_EXTENSIONS = [
 ] as const;
 
 export interface ServerConfig {
+  readers?: Readers;
+  services?: Descriptor[];
   writePolicy: WritePolicy;
   defaultRootId: string;
   root: string;
@@ -197,6 +201,7 @@ export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<
   ]);
 
   return {
+    readers: loadReaders(env), services: loadDescriptors(env),
     writePolicy: await loadWritePolicy(env, roots),
     defaultRootId,
     root,

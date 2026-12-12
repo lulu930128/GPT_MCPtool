@@ -23,10 +23,7 @@
     { "root": "projects", "path": "Example Project/notes/private/**" }
   ],
   "limits": {
-    "maxPayloadBytes": 262144,
-    "maxFileBytes": 2097152,
-    "maxOperations": 2048,
-    "maxWrittenBytes": 67108864,
-    "maxStateBytes": 33554432
+    "maxPayloadBytes": 2097152,
+    "maxFileBytes": 33554432
   }
 }

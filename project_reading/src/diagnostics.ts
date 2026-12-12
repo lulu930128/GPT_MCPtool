@@ -165,9 +165,31 @@ export async function pingHost(input: unknown, runner: Runner = runBoundedProces
   } catch (error) { return { ok: false, code: errorCode(error) }; }
 }
 
+export function applicationHealth(body: string, contract = "auto", incomplete = false) {
+  const unknown = (reason: string) => ({ state: "UNKNOWN", reason, healthy: null });
+  if (incomplete) return unknown("INCOMPLETE_BODY");
+  let value;
+  try { value = JSON.parse(body); } catch { return unknown("NON_JSON"); }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return unknown("UNKNOWN_CONTRACT");
+  if (contract === "auto") {
+    if (!["ready","ok","healthy","available","error","failed","unavailable","unhealthy","degraded"].includes(value.status))
+      return unknown("UNKNOWN_CONTRACT");
+    if (typeof value.service !== "string" || !value.service || typeof value.ok !== "boolean") return unknown("UNKNOWN_CONTRACT");
+    contract = "ok";
+  }
+  const state = value.status;
+  const ok = contract === "status" ? (["ok","healthy","ready","available"].includes(state) ? true :
+    ["error","unhealthy","failed","unavailable"].includes(state) ? false : null) : value[contract];
+  if (typeof ok !== "boolean") return unknown("INVALID_HEALTH_FIELD");
+  return { state: ok ? "HEALTHY" : "UNHEALTHY", healthy: ok, contract,
+    errorCode: typeof value.errorCode === "string" && /^[A-Z][A-Z_0-9]{0,63}$/.test(value.errorCode) ? value.errorCode : undefined };
+}
+
 export async function httpHealthCheck(input: unknown): Promise<Result> {
   const args = diagnosticSchemas.http_health_check.parse(input);
   const target = new URL(args.url);
+  const projection = args.projection === "health";
+  const capacity = projection ? 262144 : args.maxBodyBytes;
   const started = performance.now();
   return new Promise((resolve) => {
     let settled = false;
@@ -185,8 +207,12 @@ export async function httpHealthCheck(input: unknown): Promise<Result> {
       settled = true;
       clearTimeout(timer);
       request.destroy();
-      resolve({ ok: !code, statusCode, ttfbMs, responseHeadersMs, healthy: !code && statusCode !== null && statusCode >= 200 && statusCode < 300,
-        code, bodyPreview: new StringDecoder("utf8").write(Buffer.concat(chunks)), bodyBytes: bytes, truncated,
+      const httpHealthy = !code && statusCode !== null && statusCode >= 200 && statusCode < 300;
+      const body = new StringDecoder("utf8").write(Buffer.concat(chunks));
+      const application = applicationHealth(body, args.contract, truncated || !!code);
+      resolve({ ok: !code, statusCode, ttfbMs, responseHeadersMs, healthy: httpHealthy && application.healthy !== false,
+        transport: { complete: !code && !truncated, responded: statusCode !== null, code }, httpHealthy, application,
+        code, bodyPreview: projection ? "" : body, bodyBytes: bytes, bodyCapacity: capacity, truncated,
         elapsedMs: Math.round(performance.now() - started), timeoutMs: args.timeoutMs, maxBodyBytes: args.maxBodyBytes });
     };
     const timer = setTimeout(() => finish("TIMEOUT", true), args.timeoutMs);
@@ -198,7 +224,7 @@ export async function httpHealthCheck(input: unknown): Promise<Result> {
       response.on("error", (error) => finish(errorCode(error), true));
       response.on("aborted", () => finish("RESPONSE_ABORTED", true));
       response.on("data", (chunk: Buffer) => {
-        const remaining = args.maxBodyBytes - bytes;
+        const remaining = capacity - bytes;
         const kept = chunk.subarray(0, remaining);
         chunks.push(kept);
         bytes += kept.length;

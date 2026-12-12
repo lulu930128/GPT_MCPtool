@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+export const MAX_WRITE_PAYLOAD_BYTES = 2 * 1024 * 1024;
+
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 export const operationIdSchema = z.string().uuid();
 const common = {
@@ -7,7 +9,7 @@ const common = {
   path: z.string().min(1).max(512),
   operation_id: operationIdSchema.describe("New UUID for a new operation. Reuse exactly this ID and arguments after an uncertain response."),
 };
-const content = z.string().max(262144);
+const content = z.string().max(MAX_WRITE_PAYLOAD_BYTES);
 export const writeInputSchemas = {
   create_text_file: z.object({ ...common, content }).strict(),
   append_text_file: z.object({ ...common, content,

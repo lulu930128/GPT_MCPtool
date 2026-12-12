@@ -13,7 +13,8 @@ import {
   type ResolvedWorkspacePath,
 } from "./path-guard.js";
 import { runBoundedProcess, type BoundedProcessResult } from "./process-runner.js";
-import { readTextWindow, truncateUtf8 } from "./text-reader.js";
+import { assertTextSource } from "./text-reader.js";
+import { createHash } from "node:crypto";
 
 export type GitDiffMode = "unstaged" | "staged" | "all";
 
@@ -28,6 +29,7 @@ export interface GitDiffArgs extends GitScopedArgs {
   maxFiles?: number;
   maxLines?: number;
   includeUntracked?: boolean;
+  cursor?: string;
 }
 
 export interface GitContext {
@@ -79,7 +81,7 @@ export async function getGitProjectMetadata(
   }
 }
 
-export async function gitStatusSummary(config: ServerConfig, args: GitScopedArgs): Promise<unknown> {
+export async function gitStatusSummary(config: ServerConfig, args: GitScopedArgs) {
   const project = await resolveWorkspacePath(config, args.project, "directory", args.root);
   const context = await discoverGitContext(config, project);
   if (!context) {
@@ -140,6 +142,7 @@ export async function gitStatusSummary(config: ServerConfig, args: GitScopedArgs
 }
 
 export async function gitDiff(config: ServerConfig, args: GitDiffArgs): Promise<unknown> {
+  const deadline = Date.now()+config.gitTimeoutMs;
   const project = await resolveWorkspacePath(config, args.project, "directory", args.root);
   const context = await discoverGitContext(config, project);
   if (!context) {
@@ -199,28 +202,37 @@ export async function gitDiff(config: ServerConfig, args: GitDiffArgs): Promise<
     }
     safeChanges.push(change);
   }
-  const selected = safeChanges.slice(0, maxFiles);
-  let remainingLines = maxLines;
-  let remainingBytes = config.maxGitDiffBytes;
+  const state = createHash("sha256").update(JSON.stringify([project.absolute,mode,pathspec,safeChanges]));
+  const raw = await runGit(config,project.absolute,["diff",...modeArgs,"--raw","--no-abbrev","-z","--",pathspec]);
+  assertGitSuccess(raw,"diff identity");
+  state.update(raw.stdout);
+  for (const change of safeChanges) {
+    if (mode === "staged" || change.status === "deleted") continue;
+    const checked = await resolveWorkspacePath(config,projectPathToRootRelative(context,change.path),undefined,context.rootId).catch(()=>undefined);
+    if (checked) state.update(JSON.stringify([checked.stat.ino,checked.stat.size,checked.stat.mtimeMs,checked.stat.ctimeMs]));
+  }
+  const fingerprint = state.digest("hex");
+  const [key,start="0",position="0"] = args.cursor?.split(":") ?? [];
+  if (args.cursor && (!/^[a-f0-9]{64}:\d{1,9}:\d{1,12}$/.test(args.cursor) || key !== fingerprint || +start >= safeChanges.length))
+    throw new WorkspaceAccessError("DIFF_CHANGED_OR_INVALID_CURSOR");
+  let i = +start, offset = +position;
+  let remainingLines = maxLines, remainingBytes = config.maxGitDiffBytes;
   const files: unknown[] = [];
-  for (const change of selected) {
-    if (remainingLines <= 0 || remainingBytes <= 0) {
-      break;
-    }
-    const file = change.untracked
-      ? await readUntrackedDiff(config, context, change, remainingLines, remainingBytes)
-      : await readTrackedDiff(config, context, change, modeArgs, remainingLines, remainingBytes);
+  while (i < safeChanges.length && files.length < maxFiles && remainingBytes > 0 && remainingLines > 0) {
+    const remainingMs = deadline-Date.now();
+    if (remainingMs <= 0) break;
+    const file = await patchPage({...config,gitTimeoutMs:remainingMs},context,safeChanges[i],modeArgs,remainingLines,remainingBytes,offset);
     files.push(file.output);
     remainingLines -= file.usedLines;
     remainingBytes -= file.usedBytes;
+    if (file.output.truncated) { offset += file.usedBytes; break; }
+    offset = 0;
+    i++;
   }
-
-  const truncated =
-    safeChanges.length > selected.length ||
-    files.length < selected.length ||
-    remainingLines <= 0 ||
-    remainingBytes <= 0;
+  const truncated = i < safeChanges.length;
   return {
+    nextCursor: truncated ? [fingerprint,i,offset].join(":") : null,
+    fileOffset:+start,
     root: project.rootId,
     project: project.relative,
     mode,
@@ -243,6 +255,7 @@ export async function gitDiffFile(config: ServerConfig, args: GitDiffArgs & { pa
     project: string;
     mode: GitDiffMode;
     files: unknown[];
+    nextCursor: string | null;
     partial: boolean;
     truncated: boolean;
   };
@@ -251,6 +264,7 @@ export async function gitDiffFile(config: ServerConfig, args: GitDiffArgs & { pa
     project: result.project,
     mode: result.mode,
     file: result.files[0] ?? null,
+    nextCursor: result.nextCursor,
     partial: result.partial,
     truncated: result.truncated,
   };
@@ -296,6 +310,21 @@ export async function discoverGitContext(
   };
 }
 
+// Return only membership hints to the guarded source walker. Git never grants file access.
+export async function sourceMembership(config: ServerConfig, project: ResolvedWorkspacePath) {
+  const cwd = project.absolute;
+  if (!await discoverGitContext(config, project)) return;
+  const list = async (flag: string) => {
+    const result = await runGit(config, cwd, ["ls-files", flag, ...(flag === "--others" ? ["--exclude-standard"] : []), "-z", "--", "."],
+      { maxStdoutBytes: 8 * 1024 * 1024 });
+    assertGitSuccess(result, "source membership");
+    return new Set(result.stdout.split("\0"));
+  };
+  const [tracked, other, branch, head] = await Promise.all([list("--cached"), list("--others"), readBranch(config, cwd),
+    runGit(config, cwd, ["rev-parse","--verify","HEAD"])]);
+  return { tracked, other, branch, head: head.stdout.trim() };
+}
+
 function publicGitContext(context: GitContext): unknown {
   return {
     inWorkTree: true,
@@ -307,7 +336,7 @@ function publicGitContext(context: GitContext): unknown {
   };
 }
 
-function publicGitChange(change: GitChange): Record<string, unknown> {
+function publicGitChange(change: GitChange) {
   return {
     path: change.path,
     oldPath: change.oldPath,
@@ -317,99 +346,34 @@ function publicGitChange(change: GitChange): Record<string, unknown> {
   };
 }
 
-async function readTrackedDiff(
-  config: ServerConfig,
-  context: GitContext,
-  change: GitChange,
-  modeArgs: string[],
-  maxLines: number,
-  maxBytes: number,
-): Promise<{ output: unknown; usedLines: number; usedBytes: number }> {
-  const paths = [change.oldPath, change.path].filter((item): item is string => Boolean(item));
-  const result = await runGit(
-    config,
-    context.project.absolute,
-    [
-      "diff",
-      ...modeArgs,
-      "--no-ext-diff",
-      "--no-textconv",
-      "--no-color",
-      "--unified=3",
-      "--relative",
-      "--",
-      ...paths,
-    ],
-    { maxStdoutBytes: Math.max(maxBytes, 16_384) },
-  );
-  if (result.terminationReason === "timeout") {
-    throw new WorkspaceAccessError(`Git diff timed out for ${change.path}.`);
+async function patchPage(config:ServerConfig,context:GitContext,change:GitChange,modeArgs:string[],
+  maxLines:number,maxBytes:number,offset:number) {
+  const paths = [change.oldPath,change.path].filter((p):p is string => !!p);
+  if (change.untracked) {
+    const file = await resolveWorkspacePath(config,projectPathToRootRelative(context,change.path),"file",context.rootId);
+    if (file.stat.size > config.maxFileBytes) throw new WorkspaceAccessError("Untracked source exceeds limit.");
+    try { await assertTextSource(file.absolute,file.stat.size,config.maxFileBytes); }
+    catch { return {output:{...publicGitChange(change),binary:true,diff:null,truncated:false,omittedReason:"binary_or_unavailable"},usedBytes:0,usedLines:0}; }
   }
-  const unsafeKind = detectUnsafeGitObject(result.stdout);
-  if (unsafeKind) {
-    return {
-      output: {
-        ...publicGitChange(change),
-        additions: null,
-        deletions: null,
-        diff: null,
-        binary: unsafeKind === "binary",
-        omittedReason: unsafeKind,
-        truncated: false,
-      },
-      usedLines: 0,
-      usedBytes: 0,
-    };
-  }
-  const bounded = boundPatch(result.stdout, maxLines, maxBytes);
-  const counts = countPatchLines(result.stdout);
-  return {
-    output: {
-      ...publicGitChange(change),
-      additions: counts.additions,
-      deletions: counts.deletions,
-      diff: bounded.text,
-      binary: false,
-      truncated: bounded.truncated || result.terminationReason === "output_limit",
-    },
-    usedLines: bounded.lines,
-    usedBytes: bounded.bytes,
-  };
-}
-
-async function readUntrackedDiff(
-  config: ServerConfig,
-  context: GitContext,
-  change: GitChange,
-  maxLines: number,
-  maxBytes: number,
-): Promise<{ output: unknown; usedLines: number; usedBytes: number }> {
-  const rootRelative = projectPathToRootRelative(context, change.path);
-  const resolved = await resolveWorkspacePath(config, rootRelative, "file", context.rootId);
-  const window = await readTextWindow(resolved.absolute, resolved.stat.size, {
-    startLine: 1,
-    maxLines,
-    maxSourceBytes: config.maxFileBytes,
-    maxReturnedBytes: Math.max(1, maxBytes - 128),
-  });
-  const header = `diff --git a/${change.path} b/${change.path}\nnew file mode 100644\n--- /dev/null\n+++ b/${change.path}\n@@ -0,0 +1,${window.totalLines} @@`;
-  const body = window.text
-    .split("\n")
-    .map((line) => `+${line}`)
-    .join("\n");
-  const bounded = boundPatch(`${header}\n${body}`, maxLines, maxBytes);
-  return {
-    output: {
-      ...publicGitChange(change),
-      additions: window.totalLines,
-      deletions: 0,
-      diff: bounded.text,
-      binary: false,
-      truncated: window.truncated || bounded.truncated,
-    },
-    usedLines: bounded.lines,
-    usedBytes: bounded.bytes,
-  };
+  const result = await runGit(config,context.project.absolute,["diff",...(change.untracked ? ["--no-index"] : modeArgs),
+    "--no-ext-diff","--no-textconv","--no-color","--unified=3",...(change.untracked ? ["--","/dev/null",change.path] : ["--relative","--",...paths])],
+    {byteRange:{offset,length:maxBytes+4}});
+  assertGitBounded(result,"git diff");
+  if (!result.terminationReason && result.code !== 0 && !(change.untracked && result.code === 1))
+    throw new WorkspaceAccessError("Unable to read Git diff.");
+  const header = result.prefix!.toString("utf8");
+  const unsafe = detectUnsafeGitObject(header);
+  if (unsafe) return {output:{...publicGitChange(change),diff:null,binary:unsafe==="binary",omittedReason:unsafe,
+    additions:null,deletions:null,truncated:false},usedLines:0,usedBytes:0};
+  const bytes = result.raw!;
+  let end = Math.min(maxBytes,bytes.length), lines=0;
+  for (let j=0;j<end;j++) if (bytes[j] === 10 && ++lines === maxLines) {end=j+1;break;}
+  while (end && end<bytes.length && (bytes[end]&192)===128) end--;
+  if (!end && bytes.length) throw new WorkspaceAccessError("Diff page cannot fit one character.");
+  const diff=bytes.toString("utf8",0,end);
+  const truncated = end < bytes.length || result.terminationReason === "caller_stop";
+  return {output:{...publicGitChange(change),...countPatchLines(diff),diff,offset,binary:false,truncated,countScope:"page"},
+    usedLines:lines+Number(end>0 && bytes[end-1]!==10),usedBytes:end};
 }
 
 function parsePorcelainStatus(stdout: string): GitChange[] {
@@ -557,23 +521,6 @@ function countPatchLines(diff: string): { additions: number; deletions: number }
   return { additions, deletions };
 }
 
-function boundPatch(value: string, maxLines: number, maxBytes: number): {
-  text: string;
-  lines: number;
-  bytes: number;
-  truncated: boolean;
-} {
-  const allLines = value.split(/\r?\n/);
-  const lineBounded = allLines.slice(0, maxLines).join("\n");
-  const byteBounded = truncateUtf8(lineBounded, maxBytes);
-  return {
-    text: byteBounded.text,
-    lines: byteBounded.text ? byteBounded.text.split("\n").length : 0,
-    bytes: byteBounded.bytes,
-    truncated: allLines.length > maxLines || byteBounded.truncated,
-  };
-}
-
 function diffModeArgs(mode: GitDiffMode): string[] {
   if (mode === "staged") {
     return ["--cached"];
@@ -641,6 +588,8 @@ export const gitInspectInput = {
   operation: z.enum(["status","log","history","show","blame","diff","refs"]),
   revision: z.string().optional(), branch: z.string().optional(), tag: z.string().optional(), commit: z.string().optional(),
   offset: z.number().int().nonnegative().optional(), length: z.number().int().positive().optional(),
+  cursor:z.string().max(100).optional(), includeUntracked:z.boolean().optional(),
+  maxFiles:z.number().int().positive().optional(), maxLines:z.number().int().positive().optional(),
   followRenames: z.boolean().optional(), mode: z.enum(["unstaged","staged","all"]).optional(),
 };
 export async function inspectGit(config: ServerConfig, args: z.infer<z.ZodObject<typeof gitInspectInput>>) {

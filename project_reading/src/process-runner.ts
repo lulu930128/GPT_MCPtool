@@ -18,6 +18,7 @@ export interface BoundedProcessOptions {
 
 export interface BoundedProcessResult {
   raw?: Buffer;
+  prefix?: Buffer;
   code: number | null;
   stdout: string;
   stderr: string;
@@ -42,6 +43,7 @@ export function runBoundedProcess(
     });
     const decoder = new TextDecoder();
     const raw: Buffer[] = [];
+    const prefix: Buffer[] = [];
     let stdout = "";
     let stderr = "";
     let stdoutBytes = 0;
@@ -69,6 +71,7 @@ export function runBoundedProcess(
       if (terminationReason) return;
       const range = options.byteRange;
       if (range) {
+        if (stdoutBytes < 16384) prefix.push(chunk.subarray(0,16384-stdoutBytes));
         const start = Math.max(0, range.offset - stdoutBytes);
         const end = Math.min(chunk.length, range.offset + range.length - stdoutBytes);
         if (end > start) raw.push(chunk.subarray(start, end));
@@ -116,7 +119,7 @@ export function runBoundedProcess(
         options.onStdoutLine(stdoutBuffer, child);
       }
       settled = true;
-      resolve({ code, stdout, stderr, terminationReason, ...(options.byteRange ? { raw: Buffer.concat(raw) } : {}) });
+      resolve({ code, stdout, stderr, terminationReason, ...(options.byteRange ? { raw: Buffer.concat(raw), prefix: Buffer.concat(prefix) } : {}) });
     });
   });
 }

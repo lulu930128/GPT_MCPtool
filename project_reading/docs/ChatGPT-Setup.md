@@ -1,5 +1,11 @@
 # ChatGPT 掛載教學
 
+3.2 沿用原本的工具名稱與總數。重新整理工具後，檢查 `inspect_host` 是否接受 `{"sections":["hardware","gpu","display"]}`，並以 `workspace_info` 核對契約 `2026-12-12.3`。外掛顯示的封裝版本與 MCP 服務版本分開管理。
+
+刷新後先核對 `workspace_info` 的 applicationVersion、toolContractVersion 與 buildId，並在用戶端確認能列出 `inspect_project`、`analyze_code`、`investigate`、`inspect_host`。可用「請呼叫 inspect_host 查本機 CPU、記憶體、C 和 D 槽」驗證。新版工具需重新探索，已開啟對話可能保留舊清單。
+
+診斷時比對刷新前後本機 `/health` 的 `httpSessions`。舊版握手下 `server/discover` 可能先收到 400，觀察 `discoveryProbes`、`created`、`toolListRequests` 與 `toolListHttp200` 的增量，分辨是否建立 session、請求清單及完成 HTTP 200 回應。計數是整個程序的合計，無法證明個別用戶端已採用新清單。
+
 這個專案會在本機開一個預設 read-only 的 MCP endpoint，讓 ChatGPT 透過受控 tunnel 讀取 operator 明確設定的 allowlist roots。讀取工具省略 root 時使用 configured default root。受限寫入需另行啟用獨立 policy 與 HTTP token，並明確指定 root；設定與限制見 [受限寫入與修改](Write-Operations.md)。
 
 ## 1. 先建置一次
@@ -154,6 +160,8 @@ http://127.0.0.1:18787/mcp
 不要把這個 server 直接暴露到 public internet。如果你要部署到公開 HTTPS host，請先加正式 OAuth 或 ChatGPT connector 相容的 auth flow，再讓它讀私人 workspace。
 
 ## 連上後可以這樣問 ChatGPT
+
+V3 可先問「請用 inspect_project 整理這個專案」，再以 analyze_code 追蹤符號，或用 investigate 一次比對 Git 與原始碼。完整入口保留既有能力。若連接器和 tunnel 支援指定子路徑，可另連 `/mcp/compact`，用 workspace_info 確認 toolProfile 為 compact。兩個入口沿用同一驗證設定，切換時重新建立 session。參考 [V3 範例與回報範圍](ProjectWorkspaceV3.md)。
 
 下列參數範例使用已設定的 `mcp_tools` 與 `projects`。先呼叫 `workspace_info({})` 檢查實際 root、權限、`limits.text`、buildId 與契約，再以正式 MCP 的 `tools/list` 核對已註冊的 schema。
 

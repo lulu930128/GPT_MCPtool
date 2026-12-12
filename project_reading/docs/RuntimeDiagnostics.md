@@ -1,5 +1,37 @@
 # Runtime 唯讀診斷
 
+## 3.3 診斷與證據
+
+`http_health_check` 的 ok 描述探測是否取得回應。httpHealthy 保留原有 2xx 判斷。transport 分列回應與完整性。application.state 只有 HEALTHY、UNHEALTHY、UNKNOWN。auto 辨識具 service、布林 ok 和已知 status 的健康封包。caller 亦可明示 contract 為 ok、healthy 或 status。本文不完整、非 JSON 或未識別時，未知不可提升為 Ready。healthy 保留舊相容值，但應用明示失敗會覆蓋 2xx。projection=health 最多評估 256 KiB 且不傳回原文。一般 preview 仍最多 16 KiB。
+
+`inspect_runtime` 可指定 target 或 mapping，亦可單獨指定 windows、container 或 database。服務樣本與 CC connectivity 分列，時間可能不同。來源、安裝和執行中版本各有獨立證據，缺少安裝收據不可用原始碼補值。非前端程序的瀏覽器資料標示 NOT_APPLICABLE。未提供的 GC、heap、事件循環或日誌保留 NOT_INSTRUMENTED。檔案日誌從 investigate 讀取。
+
+```json
+{"windows":{"pid":1234,"service":"EventLog","task":"ScheduledDefrag","event":{"log":"System","provider":"Service Control Manager","id":7036}},"windowMinutes":30}
+```
+
+Windows 使用既有 x64 worker 與固定 WMI 投影。用回傳的 DMTF startTime 和 pid 重查，身分改變時不沿用舊程序。只列映像、有限系統公開路徑、parent 和至多 64 個後代、累積 CPU 與 IO、RSS、執行緒與 handles。啟動時間、Service 退出碼、事件和容器退出狀態各有獨立來源。消失的程序不推測退出原因。事件只讀 System 或 Application 的結構欄位，可加 since、until，最多 100 筆，不讀訊息、使用者或命令列。windowMinutes 只作用在事件查詢，其他數據是 point_sample。windows.distribution 透過 Windows WSL API 檢查註冊，不啟動發行版，執行狀態保留未驗。container 以確切名稱或 ID 透過本機 Docker Engine pipe 讀取狀態與一次 stats，不輸出容器環境、命令或 health log。
+
+### Operator 設定
+
+WORKSPACE_MCP_SERVICES 為非秘密 JSON 陣列。mapping 以 id 選取，investigate 會核對 root 和 project。登錄不賦予路徑、寫入或維護權限。沒有映射仍可查來源。每個角色指定 loopback port 和固定 probe。另可綁定 target、container、distribution、reader 與 maintenance。後者需要帶時區的 from、until、角色 roles 以及 reference。只有明確依賴 probe 使用原 CC 登錄的 upstream-health，沒有依檔案文字推斷端點。
+
+```json
+[{"id":"demo","root":"projects","project":"demo","services":[{"role":"backend","port":12345,"probe":"health"},{"role":"database","port":12346,"probe":"tcp"}]}]
+```
+
+WORKSPACE_MCP_PG_READERS 僅供獨立授權 reader。未配置時拒絕，不使用預設 PG、應用 DSN 或遷移 writer。每個 reader 密碼由 operator 以 WORKSPACE_MCP_READER_PASSWORD_ 加 id 注入。只允許 loopback 127.0.0.1 關閉 TLS。只設定經確認可公開的欄位，不加入含憑證、連線字串或私人內容的資料欄位。
+
+```json
+{"demo":{"host":"127.0.0.1","port":12346,"user":"demo_reader","database":"demo","schema":"public","readOnly":true,"tables":{"events":["id","observed_at"]}}}
+```
+
+```json
+{"database":{"connection":"demo","operation":"query","table":"events","columns":["id","observed_at"],"orderBy":"id","pageSize":25}}
+```
+
+操作包含 overview、schema、indexes、stats、activity、locks、freshness、query、explain。查詢只接受已登錄普通表與欄位，可用 where.column 和 where.equals 綁定參數，投影最多 12 欄，每欄 512 字元。freshness 取指定一欄的 max，不能直接推論資料完備。EXPLAIN 不執行 ANALYZE。活動與鎖不傳 SQL 本文。統計資料是估計值。固定 search_path，REPEATABLE READ READ ONLY，拒絕高權限角色及目標 schema 中具表寫權的角色。最多四個同時開啟的 reader。沿用 SQLite 的 rows、columns、cursor、close、eof 慣例，以相同 MCP session 和 connection 換頁，最長閒置 30 秒。完成、錯誤、關閉或逾期回滾並斷線。正式 publication 和 consumer 需另查 owner。
+
 ## V2 的 inspect_runtime
 
 `inspect_runtime(target, profile, windowMinutes?, include?)` 使用 Control Center 更新目標 registry，包含 `project_reading`、`mcp_control_center` 與已登記的其他元件。預設 `health` 讀取 health、process、dependencies、build；`performance` 讀取 process 與 performance；`full` 包含全部六節及 logs。`include` 可直接選取所需段落。

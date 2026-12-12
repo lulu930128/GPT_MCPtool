@@ -70,9 +70,15 @@ export interface ProjectContextArgs extends RootScopedArgs {
 export type { SearchTextArgs };
 export type GitStatusArgs = GitScopedArgs;
 
-export async function getWorkspaceInfo(config: ServerConfig): Promise<unknown> {
-  const capabilities = await writeCapabilities(config.writePolicy);
+export async function getWorkspaceInfo(config: ServerConfig, compact = false) {
+  const capabilities = compact ? { enabled: false, reason: "COMPACT_READ_ONLY" } : await writeCapabilities(config.writePolicy);
   return {
+    toolProfile: compact ? "compact" : "full",
+    investigation: { serviceMappings:config.services?.map(s => ({id:s.id,root:s.root,project:s.project,target:s.target})) ?? [],
+      codeContinuation:["nextCursor","resultCursor"], logOrder:"tail_first", healthProjectionBytes:262144,
+      databaseReaders:[...config.readers?.keys() ?? []] },
+    engineeringTools: ["inspect_project", "analyze_code", "investigate"],
+    hostTools: ["inspect_host"],
     root: config.root,
     defaultRoot: config.defaultRootId,
     roots: Array.from(config.roots.values()).map((workspaceRoot) => ({
@@ -87,7 +93,7 @@ export async function getWorkspaceInfo(config: ServerConfig): Promise<unknown> {
       id: scope.id,
       root: scope.rootId,
       path: scope.path,
-      originalFileReturnAllowed: config.fileReturnScopeIds.has(scope.id),
+      originalFileReturnAllowed: !compact && config.fileReturnScopeIds.has(scope.id),
     })),
     mode: capabilities.enabled ? "operate" : "read-only",
     writeCapabilities: capabilities,
@@ -144,7 +150,7 @@ export async function getWorkspaceInfo(config: ServerConfig): Promise<unknown> {
       },
       fetch: {
         maxFileBytes: config.maxFetchFileBytes,
-        enabledScopes: Array.from(config.fileReturnScopeIds),
+        enabledScopes: compact ? [] : Array.from(config.fileReturnScopeIds),
       },
       spreadsheet: {
         maxSourceBytes: config.maxSpreadsheetFileBytes,
@@ -270,6 +276,10 @@ export async function listDirectory(config: ServerConfig, args: ListDirArgs): Pr
 }
 
 export async function readWorkspaceFile(config: ServerConfig, args: ReadFileArgs): Promise<unknown> {
+  return readWindow(config, args);
+}
+
+function readWindow(config: ServerConfig, args: ReadFileArgs) {
   return readWorkspaceWindow(config, args, args.maxLines ?? Math.min(600, config.maxReadLines),
     Math.min(inlineTextBytes, config.maxReturnedBytes));
 }
@@ -362,7 +372,7 @@ function distributeBudget(demands: readonly number[], budget: number): number[] 
   return allocated;
 }
 
-export async function readProjectContext(config: ServerConfig, args: ProjectContextArgs): Promise<unknown> {
+export async function readProjectContext(config: ServerConfig, args: ProjectContextArgs, inlineOnly = false) {
   const projectPath = args.project?.trim() || ".";
   const project = await resolveWorkspacePath(config, projectPath, "directory", args.root);
   const candidates = [
@@ -382,9 +392,11 @@ export async function readProjectContext(config: ServerConfig, args: ProjectCont
     if (!(await exists(absolute))) continue;
     const relative = toWorkspaceRelative(project.rootPath, absolute);
     try {
-      const file = await readWorkspaceFile(config, {
+      if (inlineOnly) await resolveWorkspacePath(config, relative, "file", project.rootId);
+      const file = await readWindow(config, {
         root: project.rootId,
         path: relative,
+        ...(inlineOnly ? { delivery: "inline" as const, format: "text" as const } : {}),
         maxLines: fileName === "package.json" ? 240 : 120,
       });
       files.push(file);

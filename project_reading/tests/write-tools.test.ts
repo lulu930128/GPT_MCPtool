@@ -4,9 +4,11 @@ import type { PathLike } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { loadConfig } from "../src/config.js";
 import { createWorkspaceMcpServer } from "../src/server.js";
@@ -15,6 +17,7 @@ import { readWorkspaceFile, getWorkspaceInfo } from "../src/workspace.js";
 import { WorkspaceWriter, getWorkspaceWriter } from "../src/write-tools.js";
 import { sha256 } from "../src/text-snapshot.js";
 import { WRITE_TOOLS, componentDirectory } from "../src/write-policy.js";
+import { MAX_WRITE_PAYLOAD_BYTES } from "../src/write-inputs.js";
 import { inspectWritePath, inspectOperatorStatePath } from "../src/path-guard.js";
 
 async function fixture(t: TestContext, customize?: (policy: Record<string, unknown>) => void) {
@@ -152,7 +155,7 @@ test("operate is opt-in and malformed policy preserves default workspace tools",
     await server.connect(st); await client.connect(ct);
     try {
       const tools = (await client.listTools()).tools;
-      assert.equal(tools.length, 53);
+      assert.equal(tools.length, 57);
       assert.ok(tools.filter((tool) => !["mcp_component_restart", "mcp_component_update", "package_folder_zip", "start_segmented_transfer", "finish_segmented_transfer"].includes(tool.name)).every((tool) => tool.annotations?.readOnlyHint === true));
       assert.equal((await getWorkspaceInfo(config) as { mode: string }).mode, "read-only");
       assert.equal((await new WorkspaceWriter(config).execute("create_text_file", input("notes/no.txt", { content: "x" }))).code, "WRITE_DISABLED");
@@ -432,19 +435,156 @@ test("overlapping root aliases cannot bypass a physical file's deny or JSON fiel
   assert.equal(await fs.readFile(path.join(f.first, "notes/settings.json"), "utf8"), '{"count":2}');
 });
 
-test("payload, file and journal quotas fail closed and audit corruption prevents mutation", async (t) => {
-  const f = await fixture(t, (policy) => { policy.limits = { maxFileBytes: 16, maxPayloadBytes: 1024, maxOperations: 3 }; });
+test("operator per-request and file limits fail closed and audit corruption prevents mutation", async (t) => {
+  const f = await fixture(t, (policy) => { policy.limits = { maxFileBytes: 16, maxPayloadBytes: 1024 }; });
   assert.equal((await f.writer.execute("create_text_file", input("notes/large.txt", { content: "x".repeat(1025) }))).code, "PAYLOAD_TOO_LARGE");
   assert.equal((await f.writer.execute("create_text_file", input("notes/filelarge.txt", { content: "x".repeat(17) }))).code, "PAYLOAD_TOO_LARGE");
   assert.equal((await f.writer.execute("create_text_file", input("notes/ok.txt", { content: "ok" }))).ok, true);
   assert.equal((await f.writer.execute("append_text_file", input("notes/ok.txt", { content: "!" }))).ok, true);
-  assert.equal((await f.writer.execute("append_text_file", input("notes/ok.txt", { content: "!" }))).code, "WRITE_QUOTA_EXCEEDED");
+  assert.equal((await f.writer.execute("append_text_file", input("notes/ok.txt", { content: "!" }))).ok, true);
   const other = await fixture(t);
   assert.equal((await other.writer.execute("create_text_file", input("notes/a.txt", { content: "a" }))).ok, true);
   await fs.appendFile(path.join(other.state, "write-audit.jsonl"), "incomplete");
   const failed = await other.writer.execute("append_text_file", input("notes/a.txt", { content: "b" }));
   assert.equal(failed.code, "AUDIT_UNAVAILABLE"); assert.equal(failed.auditComplete, false);
   assert.equal(await fs.readFile(path.join(other.first, "notes/a.txt"), "utf8"), "a");
+});
+
+test("legacy cumulative limits are ignored with a full journal, preserving audit and operation replay across process restart", async (t) => {
+  const legacy = { maxOperations: 2048, maxWrittenBytes: 64 * 1024 * 1024, maxStateBytes: 32 * 1024 * 1024 };
+  const f = await fixture(t, (policy) => { policy.limits = legacy; });
+  const append = input("notes/history.txt", { content: "once" });
+  const noOp = input(append.path, { content: "" });
+  const failed = input(append.path, { content: "never overwrites" });
+  const pending = input("notes/pending-history.txt", { content: "published once" });
+  assert.equal((await f.writer.execute("append_text_file", append)).ok, true);
+  assert.equal((await f.writer.execute("append_text_file", noOp)).changed, false);
+  assert.equal((await f.writer.execute("create_text_file", failed)).code, "FILE_EXISTS");
+  const interrupted = new WorkspaceWriter(f.config, { afterCommit: async () => { throw new Error("injected interruption"); } });
+  assert.equal((await interrupted.execute("append_text_file", pending)).code, "OPERATION_OUTCOME_UNKNOWN");
+
+  const receipts = path.join(f.state, "operations");
+  const originalPath = path.join(receipts, `${append.operation_id}.json`);
+  const original = await fs.readFile(originalPath, "utf8");
+  const history = JSON.parse(original);
+  const audit = path.join(f.state, "write-audit.jsonl");
+  const originalAudit = await fs.readFile(audit);
+  const stateBefore = await fs.stat(audit);
+  let historicalBytes = 0;
+  for (let index = 0; index < legacy.maxOperations; index += 1) {
+    const id = randomUUID();
+    const chargedBytes = 256 * 1024;
+    await fs.writeFile(path.join(receipts, `${id}.json`), JSON.stringify({
+      ...history, operation_id: id, charged_bytes: chargedBytes, result: { ...history.result, operation_id: id },
+    }));
+    historicalBytes += chargedBytes;
+  }
+  const auditLine = JSON.stringify({ operation_id: append.operation_id, path: "a".repeat(512), result: "success" }) + "\n";
+  const auditBlock = auditLine.repeat(2048);
+  for (let bytes = stateBefore.size; bytes <= legacy.maxStateBytes; bytes += Buffer.byteLength(auditBlock)) {
+    await fs.appendFile(audit, auditBlock);
+  }
+  const auditBytes = (await fs.stat(audit)).size;
+  assert.ok(auditBytes > legacy.maxStateBytes);
+  assert.ok(historicalBytes > legacy.maxWrittenBytes);
+  const receiptCount = (await fs.readdir(receipts)).length;
+  assert.ok(receiptCount > legacy.maxOperations);
+
+  const withClient = async (run: (client: Client) => Promise<void>) => {
+    const client = new Client({ name: "write-stdio-restart", version: "1" });
+    const transport = new StdioClientTransport({ command: process.execPath,
+      args: [fileURLToPath(new URL("../src/index.js", import.meta.url))], env: f.env, stderr: "ignore" });
+    await client.connect(transport);
+    try { await run(client); } finally { await client.close(); }
+  };
+  const call = async (client: Client, name: string, args: Record<string, unknown> = {}) =>
+    (await client.callTool({ name, arguments: args })).structuredContent as Record<string, unknown>;
+  const large = input(append.path, { content: "x".repeat(1_200_000) });
+  await withClient(async (client) => {
+    const info = await call(client, "workspace_info");
+    assert.deepEqual((info.writeCapabilities as Record<string, unknown>).limits, {
+      maxPayloadBytes: MAX_WRITE_PAYLOAD_BYTES, maxFileBytes: 32 * 1024 * 1024,
+    });
+    assert.equal((await call(client, "append_text_file", append)).replayed, true);
+    assert.equal((await call(client, "append_text_file", noOp)).changed, false);
+    assert.equal((await call(client, "create_text_file", failed)).code, "FILE_EXISTS");
+    assert.equal((await call(client, "append_text_file", pending)).code, "OPERATION_OUTCOME_UNKNOWN");
+    assert.equal((await call(client, "append_text_file", large)).ok, true);
+  });
+  await withClient(async (client) => {
+    assert.equal((await call(client, "get_write_operation", { operation_id: append.operation_id })).replayed, true);
+    assert.equal((await call(client, "append_text_file", large)).replayed, true);
+    assert.equal((await call(client, "append_text_file", { ...large, content: "changed" })).code, "OPERATION_ID_CONFLICT");
+    assert.equal((await call(client, "get_write_operation", { operation_id: pending.operation_id })).applied, "unknown");
+  });
+  assert.equal(await fs.readFile(originalPath, "utf8"), original);
+  assert.equal((await fs.readdir(receipts)).length, receiptCount + 1);
+  assert.equal((await fs.stat(path.join(f.first, append.path))).size, 1_200_004);
+  assert.equal(await fs.readFile(path.join(f.first, pending.path), "utf8"), "published once");
+  const auditHandle = await fs.open(audit, "r");
+  try {
+    const prefix = Buffer.alloc(originalAudit.length);
+    await auditHandle.read(prefix, 0, prefix.length, 0);
+    assert.deepEqual(prefix, originalAudit);
+    const tail = Buffer.alloc((await auditHandle.stat()).size - auditBytes);
+    await auditHandle.read(tail, 0, tail.length, auditBytes);
+    assert.deepEqual(tail.toString().trim().split("\n").map((line) => {
+      const record = JSON.parse(line);
+      assert.equal(record.operation_id, large.operation_id);
+      return record.result;
+    }), ["started", "success"]);
+  } finally { await auditHandle.close(); }
+});
+
+test("maximum UTF-8 target, bounded patch expansion, and large JSON updates use per-file limits", async (t) => {
+  const f = await fixture(t);
+  const max = 32 * 1024 * 1024;
+  const file = "notes/large.txt";
+  const target = path.join(f.first, file);
+  const original = "a".repeat(max - 4) + "old";
+  await fs.writeFile(target, original);
+  const appended = await f.writer.execute("append_text_file", input(file, {
+    content: "!", expected_sha256: sha256(original),
+  }));
+  assert.equal(appended.ok, true);
+  assert.equal(appended.new_size, max);
+  const over = await f.writer.execute("append_text_file", input(file, { content: "語" }));
+  assert.equal(over.code, "PAYLOAD_TOO_LARGE");
+  const patched = await f.writer.execute("patch_text_file", input(file, {
+    expected_sha256: appended.sha256, operations: [{ find: "old!", replace: "語!" }],
+  }));
+  assert.equal(patched.ok, true);
+  assert.equal(patched.new_size, max);
+  assert.equal(patched.sha256, sha256(original.slice(0, -3) + "語!"));
+  assert.equal((patched.diff as Record<string, unknown>).truncated, true);
+  assert.equal((await f.writer.execute("patch_text_file", input(file, {
+    expected_sha256: patched.sha256, operations: [{ find: "a", replace: "x".repeat(300_000) }],
+  }))).code, "PATCH_TARGET_NOT_UNIQUE");
+  assert.equal((await fs.stat(target)).size, max);
+  await fs.appendFile(target, "!");
+  assert.equal((await f.writer.execute("append_text_file", input(file, { content: "" }))).code, "PAYLOAD_TOO_LARGE");
+
+  const expansive = "TOKEN".repeat(100);
+  await fs.writeFile(target, expansive);
+  assert.equal((await f.writer.execute("patch_text_file", input(file, {
+    expected_sha256: sha256(expansive), operations: [{ find: "TOKEN", replace: "x".repeat(400_000), expected_count: 100 }],
+  }))).code, "PAYLOAD_TOO_LARGE");
+  assert.equal(await fs.readFile(target, "utf8"), expansive);
+
+  const json = "notes/big.json";
+  const template = '\uFEFF{\r\n\t"filler": "",\r\n\t"value": 1\r\n}\r\n';
+  const source = template.replace('""', `"${"x".repeat(max - Buffer.byteLength(template))}"`);
+  await fs.writeFile(path.join(f.first, json), source);
+  const updated = await f.writer.execute("update_json_value", input(json, {
+    expected_sha256: sha256(source), json_pointer: "/value", value: 2,
+  }));
+  assert.equal(updated.ok, true);
+  assert.equal(updated.new_size, max);
+  assert.equal(updated.sha256, sha256(source.replace('"value": 1', '"value": 2')));
+  assert.equal((await f.writer.execute("update_json_value", input(json, {
+    expected_sha256: updated.sha256, json_pointer: "/value", value: [2],
+  }))).code, "PAYLOAD_TOO_LARGE");
+  assert.equal((await fs.stat(path.join(f.first, json))).size, max);
 });
 
 test("authenticated isolated HTTP MCP advertises actual permissions and round-trips a write", async (t) => {
@@ -466,9 +606,34 @@ test("authenticated isolated HTTP MCP advertises actual permissions and round-tr
   await client.connect(transport);
   try {
     const tools = (await client.listTools()).tools;
-    assert.equal(tools.length, 59);
+    assert.equal(tools.length, 63);
     for (const name of WRITE_TOOLS) assert.equal(tools.find((tool) => tool.name === name)?.annotations?.readOnlyHint, false);
     assert.equal(tools.find((tool) => tool.name === "get_write_operation")?.annotations?.readOnlyHint, true);
+    const contentSchema = tools.find((tool) => tool.name === "create_text_file")?.inputSchema.properties?.content;
+    assert.deepEqual(contentSchema, { type: "string", maxLength: MAX_WRITE_PAYLOAD_BYTES });
+    const boundary = input("notes/http-boundary.txt", { content: "" });
+    const overhead = Buffer.byteLength(JSON.stringify({ tool: "create_text_file", args: boundary }));
+    const contentBytes = MAX_WRITE_PAYLOAD_BYTES - overhead;
+    const escaped = '語\n'.repeat(Math.floor(contentBytes / 5));
+    const content = escaped + "x".repeat(contentBytes % 5);
+    const create = await client.callTool({ name: "create_text_file", arguments: { ...boundary, content } });
+    assert.equal(create.isError, false);
+    assert.equal((create.structuredContent as Record<string, unknown>)?.sha256, sha256(content));
+    const tooLarge = await client.callTool({ name: "create_text_file", arguments: input("notes/http-boundary.txt", { content: content + "x" }) });
+    assert.equal((tooLarge.structuredContent as Record<string, unknown>)?.code, "PAYLOAD_TOO_LARGE");
+    const tooLargeHttp = await fetch(handle.url, { method: "POST", headers: { authorization: `Bearer ${token}` },
+      body: " ".repeat(4 * 1024 * 1024 + 1) });
+    assert.equal(tooLargeHttp.status, 413);
+    await tooLargeHttp.text();
+    const chunk = new Uint8Array(1024 * 1024).fill(32);
+    const chunkedOptions = { method: "POST", duplex: "half", headers: { authorization: `Bearer ${token}` },
+      body: new ReadableStream<Uint8Array>({ start(controller) {
+        for (let index = 0; index < 5; index += 1) controller.enqueue(chunk);
+        controller.close();
+      } }) };
+    const tooLargeChunked = await fetch(handle.url, chunkedOptions);
+    assert.equal(tooLargeChunked.status, 413);
+    await tooLargeChunked.text();
     const args = input("notes/http.txt", { content: "via HTTP MCP" });
     const result = await client.callTool({ name: "create_text_file", arguments: args });
     assert.equal(result.isError, false); assert.equal((result.structuredContent as Record<string, unknown>)?.ok, true);

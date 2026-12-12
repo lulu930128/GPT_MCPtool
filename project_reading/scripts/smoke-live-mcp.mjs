@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+
+const pkg = JSON.parse(await fs.readFile(new URL("../package.json", import.meta.url), "utf8"));
 
 const mcpUrl = process.env.WORKSPACE_MCP_SMOKE_URL?.trim() || "http://127.0.0.1:18787/mcp";
 const bearerToken = process.env.WORKSPACE_MCP_SMOKE_TOKEN?.trim();
@@ -52,9 +55,9 @@ async function callTool(name, args) {
 const initialized = await rpc("initialize", {
   protocolVersion: "2025-06-18",
   capabilities: {},
-  clientInfo: { name: "multi-root-live-smoke", version: "1.7.0" },
+  clientInfo: { name: "multi-root-live-smoke", version: pkg.version },
 });
-assert.equal(initialized.serverInfo.version, "1.7.0");
+assert.equal(initialized.serverInfo.version, pkg.version);
 
 const resourceTemplates = await rpc("resources/templates/list", {});
 assert.ok(
@@ -65,9 +68,14 @@ assert.ok(
 
 const listedTools = await rpc("tools/list", {});
 const tools = listedTools.tools;
-const registeredWrites = tools.filter((tool) => tool.annotations?.readOnlyHint === false && tool.name !== "mcp_component_restart");
+const writes = new Set(["create_text_file", "append_text_file", "patch_text_file", "update_json_value", "make_directory"]);
+const registeredWrites = tools.filter((tool) => writes.has(tool.name));
+assert.ok(registeredWrites.every(tool => tool.annotations.readOnlyHint === false));
 assert.ok([0, 5].includes(registeredWrites.length));
-assert.equal(tools.length, registeredWrites.length ? 47 : 41);
+assert.equal(tools.length, registeredWrites.length ? 63 : 57);
+for (const name of ["inspect_project", "analyze_code", "investigate", "inspect_host"]) {
+  assert.equal(tools.find(tool => tool.name === name)?.annotations?.readOnlyHint, true, name);
+}
 const projectMapTool = tools.find((tool) => tool.name === "project_map");
 assert.ok(projectMapTool, "project_map is missing from tools/list");
 assert.match(projectMapTool.inputSchema.properties.maxFiles.description, /Defaults to 30/);
@@ -82,7 +90,7 @@ assert.equal(
 );
 assert.equal(
   tools.filter((tool) => tool.inputSchema?.properties?.root).length,
-  14 + registeredWrites.length,
+  19 + registeredWrites.length,
 );
 assert.deepEqual(
   tools
@@ -91,8 +99,12 @@ assert.deepEqual(
     .sort(),
   [
     "fetch_asset",
+    "fetch_zip",
     "inspect_asset",
     "inspect_pdf",
+    "inspect_zip",
+    "list_zip_entries",
+    "package_folder_zip",
     "read_audio",
     "read_document",
     "read_image",
@@ -100,6 +112,8 @@ assert.deepEqual(
     "read_pdf_text",
     "read_presentation",
     "read_spreadsheet",
+    "read_zip_entry",
+    "start_segmented_transfer",
   ],
 );
 
@@ -107,8 +121,8 @@ const workspaceInfo = await callTool("workspace_info", {});
 const rootIds = workspaceInfo.roots.map((root) => root.id);
 assert.ok(rootIds.length > 0);
 assert.ok(rootIds.includes(workspaceInfo.defaultRoot));
-assert.equal(workspaceInfo.applicationVersion, "1.7.0");
-assert.equal(workspaceInfo.toolContractVersion, "2026-10-13.3");
+assert.equal(workspaceInfo.applicationVersion, pkg.version);
+assert.equal(workspaceInfo.toolContractVersion, pkg.toolContractVersion);
 assert.equal(workspaceInfo.mode, workspaceInfo.writeCapabilities.enabled ? "operate" : "read-only");
 assert.equal(workspaceInfo.limits.fetch.maxFileBytes, 12_582_912);
 assert.ok(workspaceInfo.limits.fetch.enabledScopes.includes("projects"));
@@ -135,11 +149,11 @@ const deniedChecks = [];
 if (rootIds.includes("mcp_tools")) {
   const found = await callTool("find_files", {
     root: "mcp_tools",
-    path: "project_reading",
-    pattern: "package.json",
+    path: "project_reading/src",
+    pattern: "server.ts",
     maxResults: 5,
   });
-  assert.deepEqual(found.results, ["package.json"]);
+  assert.deepEqual(found.results, ["server.ts"]);
 
   const search = await callTool("search_text", {
     root: "mcp_tools",

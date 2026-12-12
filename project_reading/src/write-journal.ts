@@ -81,27 +81,6 @@ export class WriteJournal {
     }
   }
 
-  async ensureCapacity(chargedBytes: number): Promise<void> {
-    const limits = this.policy.document!.limits;
-    const entries = await fs.readdir(this.operations, { withFileTypes: true });
-    if (entries.length >= limits.maxOperations) throw new WorkspaceWriteError("WRITE_QUOTA_EXCEEDED");
-    let writtenBytes = 0;
-    let stateBytes = 0;
-    for (const entry of entries) {
-      if (!entry.isFile() || !/^[a-f0-9-]{36}\.json$/.test(entry.name)) throw new WorkspaceWriteError("JOURNAL_INVALID");
-      const receipt = await this.read(entry.name.slice(0, -5));
-      if (!receipt) throw new WorkspaceWriteError("JOURNAL_INVALID");
-      writtenBytes += receipt.charged_bytes;
-      stateBytes += (await fs.stat(path.join(this.operations, entry.name))).size;
-    }
-    const audit = await inspectWritePath(this.auditPath);
-    stateBytes += audit.stat?.size ?? 0;
-    // Reserve bounded receipt and audit space before permitting another operation.
-    if (writtenBytes + chargedBytes > limits.maxWrittenBytes || stateBytes + 65536 > limits.maxStateBytes) {
-      throw new WorkspaceWriteError("WRITE_QUOTA_EXCEEDED");
-    }
-  }
-
   async begin(receipt: WriteReceipt): Promise<void> {
     await this.save(receipt, true);
   }
@@ -116,7 +95,6 @@ export class WriteJournal {
     const handle = await fs.open(this.auditPath, "a+", 0o600);
     try {
       const stat = await handle.stat();
-      if (stat.size + line.length > this.policy.document!.limits.maxStateBytes) throw new Error("Audit limit.");
       if (stat.size) {
         const last = Buffer.alloc(1);
         await handle.read(last, 0, 1, stat.size - 1);

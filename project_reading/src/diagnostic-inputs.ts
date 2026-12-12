@@ -40,6 +40,8 @@ export const diagnosticSchemas = {
   ping_host: z.object({ host, timeoutMs }).strict(),
   http_health_check: z.object({ url: z.string().max(2_048).refine(validHealthUrl,
     "Expected an HTTP(S) URL without credentials, fragment, whitespace or backslash."),
+    contract: z.enum(["auto","ok","healthy","status"]).optional().describe("auto recognizes service health envelopes. Explicit contracts require a boolean ok/healthy or known status."),
+    projection: z.enum(["preview","health"]).optional().describe("health projects fields only from up to 256 KiB. Never returns body text."),
     timeoutMs, maxBodyBytes: z.number().int().min(0).max(DIAGNOSTIC_LIMITS.maxBodyBytes).default(1_024) }).strict(),
 };
 export type DiagnosticTool = keyof typeof diagnosticSchemas;

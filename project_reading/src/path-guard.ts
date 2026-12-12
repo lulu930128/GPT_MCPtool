@@ -6,6 +6,17 @@ import { WorkspaceWriteError, errorCode } from "./write-errors.js";
 
 export type ExpectedPathType = "file" | "directory";
 
+// Capacity only. No caller-supplied paths, handles or directory entries.
+export async function hostVolumeStats(drive: "C" | "D") {
+  if (process.platform !== "win32" || (drive !== "C" && drive !== "D")) return null;
+  const stats = await fs.statfs(drive === "C" ? "C:\\" : "D:\\", { bigint: true });
+  return {
+    total: Number(stats.blocks * stats.bsize),
+    free: Number(stats.bfree * stats.bsize),
+    available: Number(stats.bavail * stats.bsize),
+  };
+}
+
 export interface ResolvedWorkspacePath {
   rootId: string;
   rootPath: string;

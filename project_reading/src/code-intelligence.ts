@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { sourceIndex, type Query, type Alias } from "./source-index.js";
 import path from "node:path";
 import type { ServerConfig, WorkspaceRootConfig } from "./config.js";
 import {
@@ -24,7 +25,7 @@ export const PROJECT_MAP_DEFAULT_LIMITS = Object.freeze({
   maxSymbolsPerFile: 50,
 });
 
-export interface CodeScopeArgs {
+export interface CodeScopeArgs extends Query {
   root?: string;
   path?: string;
   maxResults?: number;
@@ -62,7 +63,15 @@ interface ParsedImport {
   kind: "import" | "export" | "require";
 }
 
-interface CodeScan {
+type Index = Awaited<ReturnType<typeof sourceIndex>>;
+export interface CodeScan {
+  index?: Index;
+  end?: number;
+  reused?: boolean;
+  basePath: string;
+  documents: string[];
+  documentCount: number;
+  excludedLocalDirectories: number;
   root: string;
   path: string;
   files: CodeFile[];
@@ -135,13 +144,15 @@ export async function importGraph(config: ServerConfig, args: CodeScopeArgs): Pr
   for (const file of scan.files) {
     for (const item of file.imports) {
       const resolvedPath = resolveImport(file, item.module, knownFiles);
+      const resolution = classifyImport(file.language, item.module, resolvedPath);
       edges.push({
         from: file.path,
         module: item.module,
         line: item.line,
         kind: item.kind,
         resolvedPath,
-        external: resolvedPath === null,
+        external: resolution === "external",
+        resolution,
       });
       if (edges.length >= maxResults) break;
     }
@@ -226,14 +237,77 @@ export async function projectMap(config: ServerConfig, args: ProjectMapArgs): Pr
   });
 }
 
-async function scanCode(config: ServerConfig, args: CodeScopeArgs): Promise<CodeScan> {
-  const scope = await resolveWorkspacePath(config, args.path, "directory", args.root);
+// Only the latest bounded parse is retained. Revalidate metadata and Git identity
+// before serving another projection, never retain a stale authorization decision.
+let expiry: NodeJS.Timeout | undefined;
+let lastPage: { key: string; start: number; files: CodeFile[]; end: number; reason: CodeScan["limitReason"]; expires: number } | undefined;
+async function indexedScan(config: ServerConfig, args: CodeScopeArgs, scope: Awaited<ReturnType<typeof resolveWorkspacePath>>, deadline: number): Promise<CodeScan> {
+  const index = await sourceIndex(config, scope, args, deadline);
+  const { key, start, sources, documents, coverage } = index;
+  let reason: CodeScan["limitReason"], end = start, sourceBytes = 0, failed = 0;
+  let files: CodeFile[] = [];
+  const cached = lastPage?.key === key && lastPage.start === start && lastPage.expires > Date.now() ? lastPage : undefined;
+  if (cached) {
+    ({ files, end, reason } = cached);
+  } else {
+    // Stop at the candidate boundary before expanding into unrelated files.
+    // Keep broad focused pages small enough for reuse under the measured RSS cost.
+    const requested = args.pageFiles ?? (args.symbol || args.focus?.length ? 150 : config.maxCodeFiles);
+    const pageFiles = Math.min(config.maxCodeFiles, requested);
+    const boundary = start < coverage.matches ? coverage.matches : sources.length;
+    for (const entry of sources.slice(start)) {
+      if (files.length >= pageFiles || end >= boundary) { reason = "files"; break; }
+      if (Date.now() >= deadline) { reason = "timeout"; break; }
+      if (sourceBytes + entry.size > config.maxCodeTotalBytes) { reason = "source_bytes"; break; }
+      end++;
+      try {
+        const checked = await resolveWorkspacePath(config, path.posix.join(scope.relative, entry.name), "file", scope.rootId);
+        if (checked.stat.size !== entry.size) throw new Error("changed");
+        const handle = await fs.open(checked.absolute,"r");
+        const bytes = Buffer.alloc(entry.size);
+        try {
+          const st = await handle.stat({bigint:true});
+          if ([st.ino,st.ctimeNs,st.mtimeNs].join("/") !== entry.stamp || st.size !== BigInt(entry.size) ||
+              (await handle.read(bytes,0,entry.size,0)).bytesRead !== entry.size) throw new Error("changed");
+        } finally { await handle.close(); }
+        sourceBytes += bytes.length;
+        if (bytes.length !== entry.size || bytes.subarray(0, 16384).includes(0)) throw new Error("changed or binary");
+        const lines = bytes.toString("utf8").split(/\r?\n/);
+        const language = languageFor(entry.name);
+        files.push({ path: entry.name, absolute: checked.absolute, language, lines,
+          definitions: parseDefinitions(lines, language), imports: parseImports(lines, language) });
+      } catch { failed++; }
+    }
+    if (!failed && !coverage.inventoryIncomplete && coverage.rankingComplete && reason !== "timeout") {
+      lastPage = { key, start, end, files, reason, expires: Date.now() + 60000 };
+      clearTimeout(expiry);
+      expiry = setTimeout(() => { lastPage = undefined; }, 60000).unref();
+    }
+  }
+  if (failed) coverage.inventoryIncomplete = true;
+  return { root: scope.rootId, path: scope.relative, basePath: scope.relative, files, visited: index.visited,
+    documents: start ? [] : documents, documentCount: start ? 0 : documents.length, excludedLocalDirectories: coverage.excluded.local ?? 0,
+    skipped: Object.values(coverage.excluded).reduce((n,x) => n+x, failed), index, end, reused: !!cached,
+    truncated: !!reason || coverage.inventoryIncomplete, sourceBytes, limitReason: reason };
+}
+
+export async function scanCode(config: ServerConfig, args: CodeScopeArgs, sourceFirst = false): Promise<CodeScan> {
+  const scope = await resolveWorkspacePath(config, args.path, undefined, args.root);
+  const single = scope.stat.isFile();
+  if (single ? !CODE_EXTENSIONS.has(path.extname(scope.absolute).toLowerCase()) : !scope.stat.isDirectory()) {
+    throw new WorkspaceAccessError("Expected a directory or supported source file.");
+  }
+  const base = single ? path.dirname(scope.absolute) : scope.absolute;
   const workspaceRoot = resolveWorkspaceRoot(config, scope.rootId);
   const deadline = Date.now() + config.codeTimeoutMs;
+  if (sourceFirst && !single) return indexedScan(config, args, scope, deadline);
   const files: CodeFile[] = [];
   let visited = 0;
   let skipped = 0;
   let sourceBytes = 0;
+  const documents: string[] = [];
+  let documentCount = 0;
+  let excludedLocalDirectories = 0;
   let limitReason: CodeScan["limitReason"];
 
   async function visit(current: string): Promise<void> {
@@ -242,7 +316,9 @@ async function scanCode(config: ServerConfig, args: CodeScopeArgs): Promise<Code
       limitReason = "timeout";
       return;
     }
-    const entries = await fs.readdir(current, { withFileTypes: true }).catch(() => undefined);
+    const entries = single
+      ? [{ name: path.basename(scope.absolute), isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false }]
+      : await fs.readdir(current, { withFileTypes: true }).catch(() => undefined);
     if (!entries) {
       skipped += 1;
       return;
@@ -250,6 +326,10 @@ async function scanCode(config: ServerConfig, args: CodeScopeArgs): Promise<Code
     entries.sort((left, right) => left.name.localeCompare(right.name, undefined, { sensitivity: "base" }));
     for (const entry of entries) {
       if (limitReason) return;
+      if (Date.now() > deadline) {
+        limitReason = "timeout";
+        return;
+      }
       visited += 1;
       if (visited > config.maxSearchVisitedEntries) {
         limitReason = "visited_entries";
@@ -268,6 +348,10 @@ async function scanCode(config: ServerConfig, args: CodeScopeArgs): Promise<Code
         }
         await visit(real);
         continue;
+      }
+      if (entry.isFile() && /^(?:AGENTS|README|Plan|Progress|Prompt|ProductVision|Roadmap)\.md$/i.test(entry.name)) {
+        documentCount++;
+        if (documents.length < config.maxCodeResults) documents.push(toWorkspaceRelative(scope.rootPath, absolute));
       }
       if (!entry.isFile() || !CODE_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) continue;
       if (files.length >= config.maxCodeFiles) {
@@ -294,7 +378,7 @@ async function scanCode(config: ServerConfig, args: CodeScopeArgs): Promise<Code
       const lines = text.split(/\r?\n/);
       const language = languageFor(entry.name);
       files.push({
-        path: toWorkspaceRelative(scope.absolute, absolute),
+        path: toWorkspaceRelative(base, absolute),
         absolute,
         language,
         lines,
@@ -303,10 +387,12 @@ async function scanCode(config: ServerConfig, args: CodeScopeArgs): Promise<Code
       });
     }
   }
-  await visit(scope.absolute);
+  await visit(base);
   return {
     root: scope.rootId,
     path: scope.relative,
+    basePath: toWorkspaceRelative(scope.rootPath, base),
+    documents, documentCount, excludedLocalDirectories,
     files,
     visited,
     skipped,
@@ -410,9 +496,17 @@ function parseImports(lines: string[], language: CodeFile["language"]): ParsedIm
       }
       continue;
     }
-    const staticImport = line.match(/^\s*import(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/);
+    // Bound lookahead to the current named import/export statement.
+    let statement = line;
+    if (/^\s*(?:import|export)\s+(?:type\s+)?(?:\w+\s*,\s*)?\{/.test(line)) {
+      for (let j = index + 1; j < lines.length && j <= index + 64 && statement.length < 8192; j++) {
+        if (/[};]/.test(statement) || /^\s*(?:import|export)\b/.test(lines[j])) break;
+        statement += " " + lines[j].trim();
+      }
+    }
+    const staticImport = statement.match(/^\s*import(?:\s*|[^;]*?\bfrom\s+)["']([^"']+)["']/);
     if (staticImport) imports.push({ module: staticImport[1], line: index + 1, kind: "import" });
-    const exported = line.match(/^\s*export[\s\S]*?\s+from\s+["']([^"']+)["']/);
+    const exported = statement.match(/^\s*export[\s\S]*?\s+from\s+["']([^"']+)["']/);
     if (exported) imports.push({ module: exported[1], line: index + 1, kind: "export" });
     const required = line.match(/\brequire\(\s*["']([^"']+)["']\s*\)/);
     if (required) imports.push({ module: required[1], line: index + 1, kind: "require" });
@@ -420,16 +514,45 @@ function parseImports(lines: string[], language: CodeFile["language"]): ParsedIm
   return imports;
 }
 
-function resolveImport(file: CodeFile, module: string, knownFiles: Set<string>): string | null {
+export function classifyImport(language: CodeFile["language"], specifier: string, resolved: string | null) {
+  if (resolved) return "internal";
+  if (language === "python" || /^[.#/]/.test(specifier)) return "unresolved";
+  return "external";
+}
+
+export function resolveImport(file: Pick<CodeFile,"path"|"language">, module: string, knownFiles: Set<string>, basePath = "", aliases: Alias[] = []): string | null {
   if (file.language === "python") {
     const normalized = module.replace(/^\.+/, "").replace(/\./g, "/");
-    const candidates = [`${normalized}.py`, `${normalized}/__init__.py`];
+    const dots = module.match(/^\.+/)?.[0].length ?? 0;
+    const base = dots ? path.posix.join(path.posix.dirname(file.path), "../".repeat(dots - 1), normalized) : normalized;
+    const roots = [base];
+    if (!dots) {
+      const parts = file.path.split("/").slice(0,-1);
+      for (let n = parts.length; n > 0; n--) roots.push(path.posix.join(...parts.slice(0,n),base));
+      const prefix = path.posix.basename(basePath) + "/";
+      if (base.startsWith(prefix)) roots.push(base.slice(prefix.length));
+    }
+    const candidates = roots.flatMap(r => [r + ".py", path.posix.join(r,"__init__.py")]);
     return candidates.find((candidate) => knownFiles.has(candidate)) ?? null;
   }
-  if (!module.startsWith(".")) return null;
+  if (!module.startsWith(".")) {
+    for (const a of aliases) {
+      if (a.dir !== "." && !file.path.startsWith(a.dir + "/")) continue;
+      const [prefix, suffix] = a.key.split("*");
+      if (suffix === undefined ? module !== prefix : !module.startsWith(prefix) || !module.endsWith(suffix)) continue;
+      for (const target of a.targets) {
+        const name = target.replace("*", module.slice(prefix.length, module.length - (suffix?.length ?? 0)));
+        const dest = resolveImport(file, "./" + path.posix.relative(path.posix.dirname(file.path), name), knownFiles);
+        if (dest) return dest;
+      }
+    }
+    return null;
+  }
   const base = path.posix.normalize(path.posix.join(path.posix.dirname(file.path), module));
   const candidates = [
     base,
+    ...(base.endsWith(".js") ? [base.slice(0, -3) + ".ts", base.slice(0, -3) + ".tsx"] : []),
+    ...(base.endsWith(".jsx") ? [base.slice(0, -4) + ".tsx"] : []),
     ...[".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"].map((extension) => `${base}${extension}`),
     ...[".ts", ".tsx", ".js", ".jsx"].map((extension) => `${base}/index${extension}`),
   ];
@@ -447,6 +570,7 @@ function codeEnvelope(scan: CodeScan, payload: Record<string, unknown>): unknown
   return {
     root: scan.root,
     path: scan.path,
+    basePath: scan.basePath,
     analysisMode: "deterministic-lexical",
     semantic: false,
     supportedLanguages: ["TypeScript", "JavaScript", "Python"],
@@ -461,9 +585,13 @@ function codeEnvelope(scan: CodeScan, payload: Record<string, unknown>): unknown
   };
 }
 
-function validateSymbol(value: string): string {
+export function isBoundedIdentifier(value: string): boolean {
+  return value.length <= 200 && IDENTIFIER.test(value);
+}
+
+export function validateSymbol(value: string): string {
   const symbol = value.trim();
-  if (!IDENTIFIER.test(symbol) || symbol.length > 200) {
+  if (!isBoundedIdentifier(symbol)) {
     throw new WorkspaceAccessError("Symbol must be one bounded identifier.");
   }
   return symbol;
