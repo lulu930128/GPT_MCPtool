@@ -317,6 +317,30 @@ function Assert-McpCcDeploymentSelected($Layout) {
     $null = Test-McpCcDeploymentVersion $Layout.runtimeRoot $Layout.version
 }
 
+# Called by the short-lived launcher/bootstrap only, with the inventory-checked
+# Host assembly. Never change Job membership or connect to a NORMAL session.
+function Assert-McpCcNormalLaunch([Diagnostics.Process]$Process, [switch]$RequireListener) {
+    $proof = [McpCcNormalNative]::Inspect($Process)
+    if ($proof.inAnyJob) { throw 'OWNER_IN_JOB' }
+    if ($proof.elevated -or $proof.session -le 0) { throw 'NORMAL_TOKEN_REJECTED' }
+    if (-not $RequireListener) { return }
+    # A passive deployment observation, not proof of a trusted execution peer.
+    # Never consume the single listener with a dummy client.
+    $pipe = '\\.\pipe\codex-normal-v1-' + [McpCcNormalPipe]::OwnerChannel($proof).ToString('N')
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ($Process.HasExited) { throw 'CC_TRAY_INSTANCE_CHANGED' }
+        if ([IO.Directory]::GetFiles('\\.\pipe\') -ccontains $pipe) {
+            $again = [McpCcNormalNative]::Inspect($Process)
+            if ($again.inAnyJob) { throw 'OWNER_IN_JOB' }
+            if ($again.startedUtcTicks -ne $proof.startedUtcTicks) { throw 'CC_TRAY_INSTANCE_CHANGED' }
+            return
+        }
+        Start-Sleep -Milliseconds 250
+    } while ($clock.ElapsedMilliseconds -lt 15000)
+    throw 'NORMAL_HOST_LISTENER_NOT_RUNNING'
+}
+
 function New-McpCcDeploymentTrayStartInfo($Layout, [switch]$Boot) {
     $tray = Join-Path $Layout.managerRoot 'scripts\tray.ps1'
     Assert-CcDeploymentPath $tray
@@ -361,4 +385,4 @@ function Set-McpCcDeploymentSelection([string]$SourceRoot, [string]$Version) {
     }
 }
 
-Export-ModuleMember -Function Get-McpCcDeploymentLayout,Get-McpCcBridgeDeployment,Resolve-McpCcDeploymentComponentRoot,New-McpCcDeploymentCandidate,Get-McpCcDeploymentStatus,Test-McpCcDeploymentVersion,Set-McpCcDeploymentSelection,Assert-McpCcDeploymentSelected,New-McpCcDeploymentTrayStartInfo
+Export-ModuleMember -Function Get-McpCcDeploymentLayout,Get-McpCcBridgeDeployment,Resolve-McpCcDeploymentComponentRoot,New-McpCcDeploymentCandidate,Get-McpCcDeploymentStatus,Test-McpCcDeploymentVersion,Set-McpCcDeploymentSelection,Assert-McpCcDeploymentSelected,New-McpCcDeploymentTrayStartInfo,Assert-McpCcNormalLaunch

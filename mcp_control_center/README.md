@@ -1,5 +1,7 @@
 # MCP Control Center
 
+2026-12-12 遠端 NORMAL 的一般啟動與換版會檢查 Windows Job 歸屬。CC 自動換版在舊托盤退出前檢查 bootstrap，換版後還要觀察新托盤的 NORMAL 管道。日常遠端使用不增加設定或本機確認。詳見[獨立 Runtime](docs/IndependentRuntime.md)。
+
 2026-11-18 修復：部署 inventory v3 明確包含 tray 所需的 `McpControlCenter.MemoryMaintenance.psm1`，並驗證打包後可載入其入口；缺少該檔案時拒絕 candidate。歷史 v1/v2 版本仍依各自固定清單驗證，保留回退能力。這修復 Bridge 已排空、維持禁止接單卻未派送 RestartCore 的問題；不改記憶體門檻、工作排空或元件 ownership。見[修復與重啟紀錄](docs/agent-runs/memory-worker-package-20261118/Progress.md)。
 
 2026-11-12 修復：既有 tray 的 maintenance slot 在原 component mutex 內讀取固定 loopback 維護投影，排空後直接委派普通 RestartCore；移除獨立 per-intent claim／receipt gate，不增加交接 ACK、人工確認、manager 或服務。繁忙／preflight 未派送時下一輪仍可處理。Bridge 在真正 Stop/Start 前保存最小 attempt marker，結果不明先讀回 health，不對 restarting 的舊 Core 重派；新 Core 自行驗證 stores、舊 PID 退出及 listener 後恢復准入。普通 Bridge RestartCore 超時不強殺 controller。先採用 CC，再採用 Bridge；source 與正式證據見 [修復紀錄](../codex_bridge/docs/agent-runs/memory-drain-restart-20261110/RecoveryProgress-20261112.md)。

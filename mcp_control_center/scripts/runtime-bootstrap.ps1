@@ -64,6 +64,7 @@ function Start-BootstrapVerifiedTray([string]$Version,[string]$ExpectedPin){
             if(-not $ipcReady){Start-Sleep -Milliseconds 250}
         }
         if(-not $ipcReady){throw 'CC_WORKSPACE_IPC_NOT_READY'}
+        Assert-McpCcNormalLaunch $observed -RequireListener
         $verified=Test-McpCcDeploymentVersion $runtime $Version
         if((Get-FileHash -LiteralPath (Join-Path $verified.managerRoot 'code-inventory.json') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedPin){throw 'CC_VERIFIED_VERSION_CHANGED'}
         $again=Read-ComponentUpdateJson (Join-Path $runtime 'current.json')
@@ -102,6 +103,22 @@ try{
     $request=$store.Read($RequestId)
     if($request.phase -in @('ACCEPTED','REJECTED')){$request|ConvertTo-Json -Depth 6;exit 0}
     $stopped=Test-Path -LiteralPath $transition
+    # Check this exact launcher before any Exit (including rollback). A child
+    # would inherit its Job. Preserve any previous recovery evidence on failure.
+    try {
+        $ownerVersion=if($layout){$layout.version}else{(Read-ComponentUpdateJson (Join-Path $runtime 'current.json')).version}
+        $ownerLayout=Test-McpCcDeploymentVersion $runtime $ownerVersion
+        Add-Type -Path (Join-Path $ownerLayout.managerRoot 'src\NormalOperator.Host.dll')
+        $launcher=[Diagnostics.Process]::GetCurrentProcess()
+        try { Assert-McpCcNormalLaunch $launcher } finally { $launcher.Dispose() }
+    } catch {
+        $reason=if($_.Exception.Message -cin @('OWNER_IN_JOB','NORMAL_TOKEN_REJECTED')){$_.Exception.Message}else{'CC_LAUNCH_OWNER_UNVERIFIED'}
+        $phase=if($stopped){'RECOVERY_REQUIRED'}else{'REJECTED'}
+        $stopped=$false # No Exit in this invocation, even if recording the failure throws.
+        $store.Complete($RequestId,$phase,$reason,$null,$null,$null,$null,$request.preparedBuildId)
+        $store.Read($RequestId)|ConvertTo-Json -Depth 6
+        exit 1
+    }
     if(Test-Path -LiteralPath (Join-Path $history 'rollback-intent.json')){Restore-BootstrapPrevious;$store.Read($RequestId)|ConvertTo-Json -Depth 6;exit 0}
     $candidate=Test-McpCcDeploymentVersion $runtime $VersionId
     $pin=(Get-FileHash -LiteralPath (Join-Path $candidate.managerRoot 'code-inventory.json') -Algorithm SHA256).Hash.ToLowerInvariant()

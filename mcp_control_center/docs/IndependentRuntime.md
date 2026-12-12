@@ -1,5 +1,11 @@
 # CC 獨立 Runtime
 
+## NORMAL 與托盤換版
+
+日常遠端更新沿用 Workspace 的 CC 自我更新。bootstrap 在發出 Exit 前核對自身未加入 Windows Job、未提升權限且在互動 session，失敗保留舊托盤。切換後驗收新托盤 PID、啟動時間、Workspace IPC、版本與 NORMAL 專用管道，回復前版同樣驗收。管道只供部署觀察，不會連線、取得授權或執行命令。遠端握手另以明確要求的 `codex_powershell_host_preflight` 驗證。
+
+若出現 `OWNER_IN_JOB`，先核對目前選版與托盤啟動來源。維護時沿用正常 Exit，從非提升權限的獨立 Windows 桌面開啟既有 `scripts\start-runtime-tray.vbs`，不要從受 Job 管理的工程終端直接啟動。一般手動入口會拒絕不合格的啟動程序。登入時的 `--boot` 仍保留其他元件的 Reconcile，NORMAL 本身始終檢查實際 owner。不要放寬 Job 檢查、變更 Startup、另建服務或重送未確認的執行請求。
+
 2026-10-28 可靠更新修補已 Stage，尚未替換正式 tray，見 [本機操作交接](../../codex_bridge/docs/agent-runs/reliable-daily-update-20261028/Handoff.md)。Reconcile／Workspace action 與 updater 共用 Bridge action mutex，既有 selector helper 現在於取得 mutex 後執行；Status timer 維持唯讀。正式 Workspace MCP restart 必須另外保留其 request／terminal receipt，本機 controller fixture 或直接呼叫不能代替。
 
 CC 自己部署程式，Bridge 繼續擁有 Bridge 的 lifecycle 與資料。此流程不使用 Program Files 的 ACL、manifest、cutover 或歷史 attestation。

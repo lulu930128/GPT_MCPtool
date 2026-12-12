@@ -11,6 +11,13 @@ $status = Get-McpCcDeploymentStatus $source
 if (-not $status.selected) { throw 'CC_NOT_SELECTED' }
 if ($status.bridgeStatus -cne 'SELECTED_NOT_LIVE_VERIFIED') { throw 'CC_BRIDGE_SELECTION_UNAVAILABLE' }
 $layout = Test-McpCcDeploymentVersion $status.runtimeRoot $status.selected
+# Reject an unsuitable manual launcher before it occupies the singleton.
+# Boot must still reconcile the other components if NORMAL is unavailable.
+if (-not $Boot) {
+    Add-Type -Path (Join-Path $layout.managerRoot 'src\NormalOperator.Host.dll')
+    $launcher = [Diagnostics.Process]::GetCurrentProcess()
+    try { Assert-McpCcNormalLaunch $launcher } finally { $launcher.Dispose() }
+}
 # The OS command line must contain the version's actual tray.ps1 for the existing
 # exact-path ownership checks. This waiting launcher is not a second tray owner.
 $child = New-Object Diagnostics.Process

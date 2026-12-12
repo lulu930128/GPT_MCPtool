@@ -96,7 +96,7 @@ try {
     [IO.File]::WriteAllBytes($inventoryPath,$inventoryBytes)
 }
 
-# Complete eight public descriptors, inert entrypoints, and a fake Bridge selector.
+# Complete registered descriptors, inert entrypoints, and a fake Bridge selector.
 $registry = Get-Content -LiteralPath (Join-Path $cc 'config\registry.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $bridgeRuntime = Join-Path $fixture 'codex_bridge\Runtime'
 $bridgeRelease = Join-Path $bridgeRuntime 'versions\bridge-a'
@@ -126,7 +126,8 @@ Check ($bridge.root -ceq $bridgeRoot) 'Bridge selected code root'
 Check ($bridge.controller -ceq (Join-Path $bridgeRoot 'scripts\runtime-control.ps1')) 'canonical controller'
 $core = Import-Module (Join-Path $a 'src\McpControlCenter.Core.psm1') -Force -PassThru
 $manifest = & $core { Read-McpCcManifest }
-Check ($manifest.workspaceRoot -ceq $fixture -and $manifest.components.Count -eq 8) 'actual nested v3 loader'
+Check ($manifest.workspaceRoot -ceq $fixture -and $manifest.components.Count -eq $registry.components.Count -and
+    @(Compare-Object $registry.components.id $manifest.components.id -CaseSensitive).Count -eq 0) 'actual nested v3 loader'
 foreach ($entry in $manifest.registryEntries) {
     $expected = if ($entry.id -ceq 'codex_bridge') { $bridgeRoot } else { Join-Path $fixture (Split-Path -Leaf $entry.root) }
     Check ($entry.resolvedRoot -ceq $expected) ('root '+$entry.id)
