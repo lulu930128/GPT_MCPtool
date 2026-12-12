@@ -221,7 +221,8 @@ export class RuntimeDiagnostics {
         const target = join(dirname(this.path), "last-" + event + ".json");
         regularFile(target);
         const temp = target + "." + randomUUID() + ".tmp";
-        const summary = {event,at:row.at,instance:row.instance,pid:row.pid,buildId:row.buildId,exitCode:row.exitCode,signal:row.signal,error:row.error};
+        const summary = {event,at:row.at,instance:row.instance,pid:row.pid,buildId:row.buildId,exitCode:row.exitCode,signal:row.signal,error:row.error,
+          httpSessions:publicWorkload(row.workload as Record<string, Record<string,unknown>>)?.httpSessions};
         writeFileSync(temp,JSON.stringify(summary),{encoding:"utf8",flag:"wx",flush:true,mode:0o600});
         try { renameSync(temp,target); } catch (error) { unlinkSync(temp); throw error; }
       }
@@ -337,6 +338,9 @@ function safeClock(value:unknown) {
 function publicWorkload(input: Record<string, Record<string,unknown>> | undefined) {
   if (!input) return undefined;
   return {
+    httpSessions:numbers(input.httpSessions,["size","created","closed","reused","peak","expired","terminated","shutdown",
+      "initializing","initFailed","cleanupFailed","unknown","closing","streams","tools","inFlight","idleMs","oldestMs",
+      "maxIdleMs","idleOverMinute","idleOverTenMinutes"]),
     store:numbers(input.store,["manifestCount","hotManifests","metadataEntriesSampled","estimatedMetadataBytes","messageIndexEntries","estimatedMessageIndexBytes",
       "messagePayloadBytes","artifactDescriptors","eventCursors","observedJournalFiles","observedJournalBytes","estimatedColdBytes",
       "projectionCount","estimatedProjectionBytes","messageTailCount","journalAnchors","pendingConversations","pendingLocks","flushFailures","replayBufferBytes"]),

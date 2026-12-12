@@ -410,6 +410,12 @@ try {
   const foreign = await client.callTool({name:"codex_runtime_status",arguments:{projectId:"smoke",pipeline:{jobId:randomUUID()}}});
   assert.ok(foreign.isError);
   assert.equal(runtime.controller.status,"idle");
+  assert.equal(health.httpSessions.size, 0);
+  assert.equal((await client.callTool({name:"codex_bridge_status", arguments:{}})).structuredContent.httpSessions.size, 1);
+  assert.equal(saved.structuredContent.pipeline.records[0].workload.httpSessions.size, 1);
+  await transport.terminateSession();
+  assert.equal(handle.sessionStats().size, 0);
+  assert.equal(handle.sessionStats().terminated, 1);
 
   console.log(JSON.stringify({
     ok: true,

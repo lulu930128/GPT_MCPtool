@@ -2,7 +2,7 @@ import type { CodexModelOption, ReasoningEffort } from "./types.js";
 
 // Bridge choices, not a provider catalog. Never merge these into model/list.
 export const MODEL_PRESETS = [
-  { id: "gpt-6.2-astra/high", model: "gpt-6.2-astra", effort: "high", reason: "複雜、跨模組或高風險工程工作" },
+  { id: "gpt-6.3-astra/high", model: "gpt-6.3-astra", effort: "high", reason: "複雜、跨模組或高風險工程工作" },
   { id: "gpt-6.2-sol/high", model: "gpt-6.2-sol", effort: "high", reason: "需要深入推理的聚焦實作或除錯" },
   { id: "gpt-6.2-sol/medium", model: "gpt-6.2-sol", effort: "medium", reason: "範圍明確的一般修改、查詢或整理" },
 ] as const;

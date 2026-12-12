@@ -24,7 +24,7 @@ const environment = { SystemRoot: process.env.SystemRoot, WINDIR: process.env.Sy
 process.env.LOCALAPPDATA = environment.LOCALAPPDATA;
 const version = spawnSync(native, ["--version"], {env:environment, encoding:"utf8"}).stdout.trim();
 assert.equal(version, "codex-cli 0.172.0");
-const model = "gpt-6.2-astra";
+const model = "gpt-6.3-astra";
 const requests = [], notes = [], measurements = [], releases = [];
 let gate;
 const server = createServer(async (req, res) => {

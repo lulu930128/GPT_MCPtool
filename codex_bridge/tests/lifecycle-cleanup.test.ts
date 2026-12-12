@@ -330,3 +330,118 @@ test("cooperative close failure leaves admission closed, never reports CLOSED", 
   const requestId = randomUUID(); await assert.rejects(closeIdleRuntime(runtime, handle, requestId), /close-uncertain/);
   assert.equal(runtime.store.selfReloadDrain?.requestId, requestId);
 });
+
+const mcpHeaders = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+const initialize = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize",
+  params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "fixture", version: "1" } } });
+
+async function openSession(url: string) {
+  const response = await fetch(url, { method: "POST", headers: mcpHeaders, body: initialize });
+  await response.text();
+  assert.equal(response.status, 200);
+  const id = response.headers.get("mcp-session-id");
+  assert.ok(id);
+  return { ...mcpHeaders, "mcp-session-id": id };
+}
+
+test("HTTP sessions expire independently of jobs, refresh on reuse, and support explicit DELETE and reinitialization", async t => {
+  const { runtime } = await fixture(t);
+  let now = 0;
+  const http = await startBridgeHttpServer(runtime, {host: "127.0.0.1", port: 0, sessionClock: () => now});
+  t.after(() => http.close());
+  const preview = previewWorkPackage({ projectId: "fixture", title: "Fixture", objective: "Read", dataClassification: "personal" });
+  const {record} = await runtime.store.create({project: runtime.config.projects.get("fixture")!, ...preview, idempotencyKey: randomUUID()});
+  const abandoned = await openSession(http.url);
+  const reused = await openSession(http.url);
+  const call = (headers: Record<string,string>) => fetch(http.url, {method: "POST", headers,
+    body: JSON.stringify({jsonrpc:"2.0", id: 2, method:"tools/call", params:{name:"codex_job_get",
+      arguments:{jobId:record.id, recovery:"snapshot"}}})});
+  now += 20 * 60_000;
+  assert.ok((await (await call(reused)).text()).includes(record.id));
+  now += 15 * 60_000;
+  assert.equal((await call(abandoned)).status, 404);
+  assert.equal((await fetch(http.url, {headers: abandoned})).status, 404);
+  assert.equal((await fetch(http.url, {method:"DELETE", headers: abandoned})).status, 404);
+  assert.equal((await call(mcpHeaders)).status, 400);
+  assert.equal(http.sessionStats().expired, 1);
+  assert.equal(http.sessionStats().size, 1);
+  assert.equal((await fetch(http.url, {method:"DELETE", headers: reused})).status, 200);
+  assert.equal(http.sessionStats().terminated, 1);
+  assert.equal(http.sessionStats().size, 0);
+  const fresh = await openSession(http.url);
+  assert.ok((await (await call(fresh)).text()).includes(record.id));
+  assert.equal(runtime.store.jobCounts().active, 1);
+  await http.close();
+  assert.equal(http.sessionStats().closed, 3);
+  assert.equal(http.sessionStats().shutdown, 1);
+});
+
+test("open SSE survives idle sweeps and does not deadlock cooperative close", async t => {
+  const { runtime } = await fixture(t);
+  let now = 0;
+  const http = await startBridgeHttpServer(runtime, {host:"127.0.0.1", port:0, sessionClock: () => now});
+  t.after(() => http.close());
+  const headers = await openSession(http.url);
+  const stream = await fetch(http.url, {headers, signal:AbortSignal.timeout(5000)});
+  assert.equal(stream.status, 200);
+  now += 60 * 60_000;
+  await openSession(http.url);
+  assert.equal(http.sessionStats().streams, 1);
+  assert.equal(http.sessionStats().expired, 0);
+  assert.equal(await closeIdleRuntime(runtime, http, randomUUID()), "CLOSED");
+  assert.equal(http.sessionStats().shutdown, 2);
+});
+
+test("a lost HTTP response cannot expire an executing tool or close the shared runtime early", async t => {
+  const { runtime } = await fixture(t);
+  let now = 0;
+  const http = await startBridgeHttpServer(runtime, {host:"127.0.0.1", port:0, sessionClock: () => now});
+  t.after(() => http.close());
+  const headers = await openSession(http.url);
+  let finish!: () => void, entered!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  runtime.controller.listModels = async () => { entered(); await pending; return []; };
+  const abort = new AbortController();
+  const call = fetch(http.url, {method:"POST", headers, signal:abort.signal,
+    body:JSON.stringify({jsonrpc:"2.0",id:3,method:"tools/call",params:{name:"codex_bridge_status",arguments:{}}})})
+    .then(response => response.text()).catch((error: Error) => error.name);
+  try {
+    await waitForClose(started, 3000, "TEST_TOOL_TIMEOUT");
+    abort.abort();
+    await call;
+    for (let n = 0; n < 100 && http.sessionStats().inFlight; n++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(http.sessionStats().inFlight, 0);
+    now += 60 * 60_000;
+    await openSession(http.url);
+    assert.equal(http.sessionStats().tools, 1);
+    assert.equal(http.sessionStats().expired, 0);
+    const closing = closeIdleRuntime(runtime, http, randomUUID());
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal((await fetch(new URL("/health", http.url))).status, 503);
+    finish();
+    assert.equal(await closing, "CLOSED");
+  } finally {
+    finish();
+  }
+});
+
+test("late background work restores HTTP on cooperative refusal and failed initialization is released", async t => {
+  const { runtime } = await fixture(t);
+  const http = await startBridgeHttpServer(runtime, {host:"127.0.0.1", port:0});
+  t.after(() => http.close());
+  const invalid = await fetch(http.url, {method:"POST", headers: {...mcpHeaders, accept:"application/json"}, body:initialize});
+  await invalid.text();
+  assert.equal(invalid.status, 406);
+  assert.equal(http.sessionStats().size, 0);
+  assert.equal(http.sessionStats().initFailed, 1);
+  const drain = http.quiesce!;
+  const work = runtime.maintenanceWork!;
+  http.quiesce = async () => {
+    await drain();
+    runtime.maintenanceWork = () => ({...work(), background:1});
+  };
+  assert.equal(await closeIdleRuntime(runtime, http, randomUUID()), "ACTIVE_WORK_PRESENT");
+  assert.equal(runtime.store.selfReloadDrain, null);
+  assert.equal((await fetch(new URL("/health", http.url))).status, 200);
+});

@@ -1,5 +1,9 @@
 # Codex Handoff Bridge
 
+2026-12-12 的 HTTP 修復保留 stateful MCP。沒有進行中請求、開啟中的 SSE 或執行中工具時，Session 完全閒置滿 30 分鐘後於下一次每分鐘巡檢回收。正常結束可送出協定 DELETE。已過期的 ID 回 HTTP 404，客戶端應先重新 initialize，再以原工作與收據 ID 讀回進度。工作、待核准和提交結果由既有持久化流程管理。普通換版與記憶體維護在確認沒有活動工作、核准和寫入操作後，先停止接受新請求、排空已接收的 HTTP 與工具，再複查並關閉。
+
+可從本機 `/health`、`codex_bridge_status` 與診斷 heartbeat 的 `httpSessions` 查目前數量、峰值、閒置時間、回收原因、進行中請求、串流和清理失敗次數。隔離重現請在元件目錄執行 `npm run build` 和 `node --expose-gc scripts/bench-http-sessions.mjs`，使用支援 `v8.queryObjects` 的 Node。測試使用暫存資料和加速的閒置時鐘。
+
 2026-11-12 修復：記憶體維護保留 1500 MiB heapUsed、每 60 秒連續兩次超標、拒收新工作及完整排空。排空後由既有 CC 直接呼叫普通 RestartCore，不要求額外交接 ACK、獨立 per-intent receipt 或 180 秒接手期限。新 Core 綁定 HTTP listener、確認舊 PID 已退出、工作排空且兩個 stores 正常後，保存事故原始紀錄並結清舊 intent，自動恢復接單與 10 分鐘冷卻。實際重啟結果不明時保留原 intent 的 restarting，先讀回現況，不對舊 Core 重派；正常新 Core 不繼承永久故障鎖。舊 `-MemoryMaintenanceIntentId` 僅保留相容呼叫。此為緩解，未修 session leak/OOM 根因；source 與正式採用證據見 [修復紀錄](docs/agent-runs/memory-drain-restart-20261110/RecoveryProgress-20261112.md)。
 
 Runtime 診斷寫入既有 `CODEX_BRIDGE_DATA_DIR/diagnostics/runtime.jsonl`，保留 active 與 `.1`～`.3` 共最多 4 MiB。記錄啟動／ready、每分鐘記憶體觀察、HTTP 例外、未捕捉例外／Promise rejection、cooperative 關閉與退出碼，並帶 PID、instance、Build 與時間。HTTP 錯誤每分鐘最多 60 筆，另回報略過筆數；致命事件不受此限制。只保存允許的錯誤類型／code 與程式相對位置，不保存 message、request、環境變數、完整 stack 或 raw stderr。Logger 使用 `uncaughtExceptionMonitor`，不改變 Node 原本的致命錯誤退出行為；寫入失敗只輸出一次固定 `RUNTIME_DIAGNOSTICS_WRITE_FAILED`，不因此停止服務。設定載入前失敗、OS 強制終止、native OOM／abort 或斷電可能沒有最後 exit 紀錄，不能只憑缺少 exit 判定原因。實作與部署驗收見 [本次紀錄](docs/agent-runs/runtime-diagnostics-20261106/Progress.md)。
@@ -46,7 +50,7 @@ bearer 的入口會回 `AUTHENTICATED_MCP_REQUIRED`。本輪未部署、未驗�
   active send/steer 與 cancel 必須指定 `expectedTurnId`，cancel 另帶 `requestId`。
   同 key 不同內容拒絕；不明 delivery 不重送。Receipt 持久保存，每 job 上限 10,000，達限拒絕新 direct 請求。
 - `codex_model_list(forceRefresh?)` 回傳模型、efforts、fetchedAt、cacheHit 與 controller identity。
-  Bridge 私有 CLI 精確釘版 `0.170.0`，Win32 native 隨官方套件同版安裝；模型可用性與 effort 以實際 App Server 回傳為準。
+  Bridge 私有 CLI 精確釘版 `0.172.0`，Win32 native 隨官方套件同版安裝；模型可用性與 effort 以實際 App Server 回傳為準。
   模型清單會讀取全部分頁；不完整或失敗不偽裝成空清單。
 - Direct content 可操作 user/auto_review job；續接或 steer 省略 reviewer 時沿用既有設定，
   歷史工作缺少 reviewer 時沿用 user。只有使用者明確要求且在 turn 之間才能變更 reviewer。
@@ -83,7 +87,7 @@ bearer 的入口會回 `AUTHENTICATED_MCP_REQUIRED`。本輪未部署、未驗�
   `turn/steer`。
 - Initial turn、follow-up 與 steer 只由使用者明確輸入和純資料標記區段組成。Bridge 仍產生
   `request.md` 供稽核，但不再把稽核模板或行為提示送進模型輸入。
-- Bridge 正常選單固定三組 `modelPreset`：`gpt-6.2-astra/high`、`gpt-6.2-sol/high`、`gpt-6.2-sol/medium`。
+- Bridge 正常選單固定三組 `modelPreset`：`gpt-6.3-astra/high`、`gpt-6.2-sol/high`、`gpt-6.2-sol/medium`。
   唯一定義在 `src/model-presets.ts`；GUI 從 Bridge status 的 `modelPresets` 讀取，與 native `models` 分開。
   舊版 preset 不再是新任務的固定選項；native `codex_model_list` 仍如實回傳 provider 清單，不增刪或偽造 ID。
   未列出的模型標為 `NOT VERIFIED`；已列出但不支援該 effort 則為 `UNAVAILABLE`。`NATIVE LISTED` 也只代表清單列出，

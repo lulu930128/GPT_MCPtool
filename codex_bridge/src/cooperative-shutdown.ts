@@ -18,19 +18,32 @@ async function drainAndClose(runtime: BridgeRuntime, http: BridgeHttpServerHandl
   if (runtime.store.selfReloadDrain) return "ACTIVE_WORK_PRESENT";
   await runtime.store.beginSelfReload(requestId, new Date(Date.now() + 60_000).toISOString());
   if (!observation.canRelease) throw new Error("COOPERATIVE_SHUTDOWN_UNKNOWN");
-  const counts = runtime.store.jobCounts();
-  if (runtime.store.memoryDraining && runtime.maintenanceWork) {
-    const work = runtime.maintenanceWork();
-    // Reads may still be finishing. Freeze HTTP first, then let accepted tools
-    // settle; ordinary polling cannot hold the drain open indefinitely.
-    if (work.jobs === 0 && work.approvals === 0 && work.operations === 0) await http.quiesce?.();
-  }
-  if ((!runtime.store.memoryDraining && !http.isIdle())
-    || (runtime.maintenanceWork && !maintenanceIdle(runtime.maintenanceWork()))
-    || !["idle", "ready"].includes(runtime.controller.status) || (counts.active > 0 || counts.approvals > 0)) {
+  const refuse = async () => {
     await runtime.store.endSelfReload(requestId, () => observation.canRelease);
     if (!observation.canRelease) throw new Error("COOPERATIVE_SHUTDOWN_UNKNOWN");
-    return "ACTIVE_WORK_PRESENT";
+    return "ACTIVE_WORK_PRESENT" as const;
+  };
+  const busy = () => {
+    const counts = runtime.store.jobCounts();
+    const work = runtime.maintenanceWork?.();
+    return counts.active > 0 || counts.approvals > 0 || !["idle", "ready"].includes(runtime.controller.status)
+      || Boolean(work && (work.jobs || work.approvals || work.operations || !work.controllerReady));
+  };
+  // A real job may still need a user decision. Leave reads and approvals available.
+  if (busy()) return refuse();
+  if (http.quiesce) {
+    try {
+      await http.quiesce();
+    } catch (error) {
+      // Only a known pre-close timeout is a refusal. No resource close was issued.
+      if (error instanceof Error && error.message === "HTTP_DRAIN_UNKNOWN") return refuse();
+      throw error;
+    }
+  } else if (!http.isIdle()) return refuse();
+  if (!observation.canRelease) throw new Error("COOPERATIVE_SHUTDOWN_UNKNOWN");
+  if (busy() || (runtime.maintenanceWork && !maintenanceIdle(runtime.maintenanceWork()))) {
+    http.activate();
+    return refuse();
   }
   // Stop HTTP admission before any asynchronous cleanup. Keep the lease on error;
   // a timeout or lost acknowledgement must never re-enable new work.

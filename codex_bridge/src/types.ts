@@ -504,6 +504,7 @@ export interface UnifiedConversationDiagnostic {
 }
 
 export interface BridgeStatus {
+  httpSessions?: ReturnType<import("./http-sessions.js").HttpSessions["snapshot"]>;
   maintenance?: ReturnType<import("./memory-maintenance.js").MemoryMaintenance["snapshot"]>;
   ok: boolean;
   service: string;

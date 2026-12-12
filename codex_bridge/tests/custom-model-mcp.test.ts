@@ -93,7 +93,7 @@ test("preset and custom MCP preview, app/direct dispatch and follow-up reach onl
       const schema = tools.find((tool) => tool.name === name)!.inputSchema.properties!.model as any;
       assert.equal(schema.type, "string"); assert.equal(schema.enum, undefined); assert.equal(schema.maxLength, 120);
       const presetSchema = tools.find((tool) => tool.name === name)!.inputSchema.properties!.modelPreset as any;
-      assert.deepEqual(presetSchema.enum, ["gpt-6.2-astra/high", "gpt-6.2-sol/high", "gpt-6.2-sol/medium"]);
+      assert.deepEqual(presetSchema.enum, ["gpt-6.3-astra/high", "gpt-6.2-sol/high", "gpt-6.2-sol/medium"]);
       assert.deepEqual(presetSchema.enum, MODEL_PRESET_IDS);
       assert.equal(presetSchema.default, undefined, "No schema-level model default");
       for (const id of MODEL_PRESET_IDS) assert.ok(presetSchema.description.includes(id));
@@ -109,8 +109,8 @@ test("preset and custom MCP preview, app/direct dispatch and follow-up reach onl
     assert.equal(draft.structuredContent.draft.model, undefined);
     assert.equal(draft.structuredContent.draft.effort, undefined);
     const retired = [{ model: "gpt-6-astra", effort: "xhigh" }, { model: "gpt-6.1-sol", effort: "xhigh" }, { model: "gpt-6.1-sol", effort: "medium" }];
-    for (const invalid of [{}, { model: "gpt-6.2-astra" }, { model: "gpt-5.6-sol", effort: "medium" },
-      { model: "gpt-6.2-astra", effort: "medium" }, { modelPreset: "gpt-6.2-sol/medium", effort: "high" },
+    for (const invalid of [{}, { model: "gpt-6.3-astra" }, { model: "gpt-5.6-sol", effort: "medium" },
+      { model: "gpt-6.3-astra", effort: "medium" }, { modelPreset: "gpt-6.2-sol/medium", effort: "high" },
       ...retired, ...retired.map(({ model, effort }) => ({ modelPreset: `${model}/${effort}` }))]) {
       for (const name of ["codex_job_preview", "codex_direct_job_dispatch"]) {
         assert.equal((await call(name, { ...base, ...invalid, idempotencyKey: randomUUID() })).isError, true);

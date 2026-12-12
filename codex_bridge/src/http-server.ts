@@ -1,9 +1,8 @@
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { HttpSessions } from "./http-sessions.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import type { BridgeRuntime } from "./runtime.js";
-import { createCodexBridgeMcpServer } from "./server.js";
 import { closeResources, waitForClose } from "./close-resources.js";
 
 export interface BridgeHttpServerOptions {
@@ -14,12 +13,14 @@ export interface BridgeHttpServerOptions {
   onError?: (error: unknown) => void;
   /** HTTP composition root defers admission until the local control receiver is ready. */
   deferAdmission?: boolean;
+  sessionClock?: () => number;
 }
 
 export interface BridgeHttpServerHandle {
   host: string;
   port: number;
   url: string;
+  sessionStats: HttpSessions["snapshot"];
   isIdle: () => boolean;
   quiesce?: () => Promise<void>;
   activate: () => void;
@@ -30,63 +31,89 @@ export async function startBridgeHttpServer(
   runtime: BridgeRuntime,
   options: BridgeHttpServerOptions,
 ): Promise<BridgeHttpServerHandle> {
-  const transports = new Map<string, StreamableHTTPServerTransport>();
+  const sessions = new HttpSessions(runtime, options.sessionClock);
   let closing: Promise<void> | undefined;
   let accepting = !options.deferAdmission;
   let activeRequests = 0;
   const httpServer = createServer(async (req, res) => {
-    activeRequests++;
+    if (!accepting) { sendJson(res, 503, { ok: false, error: "Runtime not ready." }); return; }
+    // Standalone SSE subscriptions close with the transport. Waiting for their
+    // peer to disconnect would deadlock a cooperative shutdown.
+    const blocking = req.method !== "GET";
+    if (blocking) activeRequests++;
     const counted = req.method === "POST";
     if (counted && runtime.activity) runtime.activity.http++;
+    let handling = true;
+    let responseClosed = false;
+    const release = () => {
+      if (blocking) activeRequests--;
+      if (counted && runtime.activity) runtime.activity.http--;
+    };
+    res.once("close", () => {
+      responseClosed = true;
+      if (!handling) release();
+    });
     try {
-    if (!accepting) { sendJson(res, 503, { ok: false, error: "Runtime not ready." }); return; }
-    if (!req.url) {
-      sendJsonRpcError(res, 400, -32600, "Missing request URL.");
-      return;
-    }
-    const url = new URL(req.url, `http://${req.headers.host || `${options.host}:${options.port}`}`);
-    setCorsHeaders(res);
-    if (req.method === "OPTIONS" && url.pathname === "/mcp") {
-      res.writeHead(204);
-      res.end();
-      return;
-    }
-    if (url.pathname === "/health") {
-      sendJson(res, 200, healthPayload(runtime));
-      return;
-    }
-    if (url.pathname !== "/mcp") {
-      sendJson(res, 404, { ok: false, error: "Not found." });
-      return;
-    }
-    if (!isAuthorized(req, options.bearerToken)) {
-      res.setHeader("WWW-Authenticate", "Bearer");
-      sendJson(res, 401, { ok: false, error: "Unauthorized." });
-      return;
-    }
-    // SDK request metadata, never a tools/call argument or a session assertion.
-    // Optional-auth HTTP remains compatible for ordinary tools; NORMAL requires
-    // a real verified bearer on every invocation.
-    if (options.bearerToken) Object.assign(req, { auth: {
-      token: options.bearerToken, clientId: "bridge-bearer", scopes: [],
-    } });
+      if (!req.url) {
+        sendJsonRpcError(res, 400, -32600, "Missing request URL.");
+        return;
+      }
+      const url = new URL(req.url, `http://${req.headers.host || `${options.host}:${options.port}`}`);
+      setCorsHeaders(res);
+      if (req.method === "OPTIONS" && url.pathname === "/mcp") {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (url.pathname === "/health") {
+        sendJson(res, 200, healthPayload(runtime));
+        return;
+      }
+      if (url.pathname !== "/mcp") {
+        sendJson(res, 404, { ok: false, error: "Not found." });
+        return;
+      }
+      if (!isAuthorized(req, options.bearerToken)) {
+        res.setHeader("WWW-Authenticate", "Bearer");
+        sendJson(res, 401, { ok: false, error: "Unauthorized." });
+        return;
+      }
+      // SDK request metadata, never a tools/call argument or a session assertion.
+      // Optional-auth HTTP remains compatible for ordinary tools; NORMAL requires
+      // a real verified bearer on every invocation.
+      if (options.bearerToken) Object.assign(req, { auth: {
+        token: options.bearerToken, clientId: "bridge-bearer", scopes: [],
+      } });
 
-    try {
+      if (req.method !== "POST" && req.method !== "GET" && req.method !== "DELETE") {
+        sendJsonRpcError(res, 405, -32000, "Method not allowed.");
+        return;
+      }
+      const id = getSingleHeader(req, "mcp-session-id");
+      if (id) {
+        const readBody = req.method === "POST" ? () => readPost(runtime, req, res) : undefined;
+        if (!await sessions.resume(id, req, res, readBody)) {
+          sendJsonRpcError(res, 404, -32001, "Session not found. Initialize a new session.");
+        }
+        return;
+      }
       if (req.method === "POST") {
-        await handlePost(runtime, transports, req, res);
-        return;
+        const body = await readPost(runtime, req, res);
+        if (isInitializeRequest(body)) {
+          await sessions.initialize(req, res, body);
+          return;
+        }
       }
-      if (req.method === "GET" || req.method === "DELETE") {
-        await handleSessionRequest(transports, req, res);
-        return;
-      }
-      sendJsonRpcError(res, 405, -32000, "Method not allowed.");
+      sendJsonRpcError(res, 400, -32000, "Missing MCP session ID.");
     } catch (error) {
       options.onError?.(error);
       options.log?.("MCP HTTP error. See the runtime diagnostic record.");
       if (!res.headersSent) sendJsonRpcError(res, 500, -32603, "Internal server error.");
+      else if (!res.writableEnded) res.end();
+    } finally {
+      handling = false;
+      if (responseClosed) release();
     }
-    } finally { activeRequests--; if (counted && runtime.activity) runtime.activity.http--; }
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -95,7 +122,11 @@ export async function startBridgeHttpServer(
       httpServer.off("error", reject);
       resolve();
     });
+  }).catch(async error => {
+    await sessions.close();
+    throw error;
   });
+  runtime.sessionStats = () => sessions.snapshot();
   const address = httpServer.address();
   const actualPort = typeof address === "object" && address ? address.port : options.port;
   const url = `http://${options.host}:${actualPort}/mcp`;
@@ -103,13 +134,17 @@ export async function startBridgeHttpServer(
     host: options.host,
     port: actualPort,
     url,
+    sessionStats: runtime.sessionStats,
     isIdle: () => accepting && activeRequests === 0,
     quiesce: async () => {
       accepting = false;
       let waiting = true;
       try {
         await waitForClose((async () => {
-          while (waiting && (activeRequests || runtime.activity?.tools || runtime.activity?.http)) {
+          while (waiting) {
+            const work = runtime.maintenanceWork?.();
+            if (work && (work.jobs || work.approvals || work.operations)) break;
+            if (!activeRequests && !runtime.activity?.tools && !runtime.activity?.http && !work?.background) break;
             await new Promise(resolve => setTimeout(resolve, 20));
           }
         })(), 15_000, "HTTP_DRAIN_UNKNOWN");
@@ -129,9 +164,8 @@ export async function startBridgeHttpServer(
       const stopped = new Promise<void>((resolve, reject) => httpServer.close((error) => (error ? reject(error) : resolve())));
       void stopped.catch(() => undefined);
       await closeResources([
-        async () => { await closeResources(Array.from(transports.values(), transport =>
-          () => waitForClose(transport.close(), 3000, "HTTP_TRANSPORT_CLOSE_UNKNOWN"))); },
-        async () => { transports.clear(); httpServer.closeAllConnections(); await waitForClose(stopped, 3000, "HTTP_CLOSE_UNKNOWN"); },
+        () => sessions.close(),
+        async () => { httpServer.closeAllConnections(); await waitForClose(stopped, 3000, "HTTP_CLOSE_UNKNOWN"); },
         () => waitForClose(runtime.close(), 10000, "RUNTIME_CLOSE_UNKNOWN"),
       ]);
     })(),
@@ -160,6 +194,7 @@ export function healthPayload(runtime: BridgeRuntime) {
     buildId: runtime.config.buildId,
     pid: process.pid,
     memoryMaintenance: runtime.memoryMaintenance?.snapshot(),
+    httpSessions: runtime.sessionStats?.(),
     stores: { jobs: "OPEN", review: runtime.approvalStore ? "OPEN" : "UNAVAILABLE" },
     selfReload: { contract: "remote-self-reload-r1", drain: runtime.store.selfReloadDrain },
     controller: runtime.controller.status,
@@ -174,34 +209,8 @@ export function healthPayload(runtime: BridgeRuntime) {
   };
 }
 
-async function handlePost(
-  runtime: BridgeRuntime,
-  transports: Map<string, StreamableHTTPServerTransport>,
-  req: IncomingMessage,
-  res: ServerResponse,
-): Promise<void> {
+async function readPost(runtime: BridgeRuntime, req: IncomingMessage, res: ServerResponse) {
   const body = await readJsonBody(req);
-  const sessionId = getSingleHeader(req, "mcp-session-id");
-  let transport = sessionId ? transports.get(sessionId) : undefined;
-  if (!transport) {
-    if (sessionId || !isInitializeRequest(body)) {
-      sendJsonRpcError(res, 400, -32000, "Bad Request: no valid MCP session ID provided.");
-      return;
-    }
-    transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: () => randomUUID(),
-      onsessioninitialized: (initializedSessionId) => {
-        if (transport) transports.set(initializedSessionId, transport);
-        runtime.diagnostics?.observe("http_session","connected",{session:createHash("sha256").update(initializedSessionId).digest("hex").slice(0,16)});
-      },
-    });
-    transport.onclose = () => {
-      runtime.diagnostics?.observe("http_session","closed",{session:transport?.sessionId ? createHash("sha256").update(transport.sessionId).digest("hex").slice(0,16) : undefined});
-      if (transport?.sessionId) transports.delete(transport.sessionId);
-    };
-    const server = createCodexBridgeMcpServer(runtime);
-    await server.connect(transport);
-  }
   if (runtime.diagnostics && body && typeof body === "object" && "params" in body) {
     const params = body.params as {name?:unknown; arguments?:{poll?:{id?:unknown; connection?:unknown}; jobId?:unknown}} | null;
     if (params?.name === "codex_job_get" || params?.name === "codex_unified_conversation_get") {
@@ -215,21 +224,7 @@ async function handlePost(
         {...sample, bytes:socket.bytesWritten-before,elapsedMs:performance.now()-started}, !res.writableFinished));
     }
   }
-  await transport.handleRequest(req, res, body);
-}
-
-async function handleSessionRequest(
-  transports: Map<string, StreamableHTTPServerTransport>,
-  req: IncomingMessage,
-  res: ServerResponse,
-): Promise<void> {
-  const sessionId = getSingleHeader(req, "mcp-session-id");
-  const transport = sessionId ? transports.get(sessionId) : undefined;
-  if (!sessionId || !transport) {
-    sendJsonRpcError(res, 400, -32000, "Invalid or missing MCP session ID.");
-    return;
-  }
-  await transport.handleRequest(req, res);
+  return body;
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<unknown> {

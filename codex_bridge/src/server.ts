@@ -40,7 +40,7 @@ const workPackageInput = {
   inputBundleIds: z.array(z.string().uuid()).max(8).optional(),
 };
 
-export function createCodexBridgeMcpServer(runtime: BridgeRuntime): McpServer {
+export function createCodexBridgeMcpServer(runtime: BridgeRuntime, trackTool?: (delta: 1 | -1) => void): McpServer {
   const server = new McpServer(
     { name: "codex-handoff-bridge", version: "1.1.0" },
     {
@@ -58,12 +58,16 @@ export function createCodexBridgeMcpServer(runtime: BridgeRuntime): McpServer {
     "codex_powershell_normal_execute", "codex_powershell_host_preflight", "codex_self_reload_request"]);
   server.registerTool = ((name: string, definition: any, callback: (...args: any[]) => any) =>
     register(name, definition, async (...args: any[]) => {
+      trackTool?.(1);
       if (runtime.activity) runtime.activity.tools++;
       try {
         const response = await (newWork.has(name) && runtime.memoryMaintenance ? runtime.store.withAdmission(() => callback(...args)) : callback(...args));
         return runtime.memoryMaintenance && /^(?:render_codex_console|codex_(?:bridge_status|(?:unified_)?conversation_(?:get|list|send)|local_thread_(?:list|read)|job_(?:get|dispatch|cancel|steer)|approval_decide))$/.test(name) ? { ...response, structuredContent: { ...response.structuredContent, maintenance: runtime.memoryMaintenance.snapshot() } } : response;
       } catch (error) { return toolErrorResult(error); }
-      finally { if (runtime.activity) runtime.activity.tools--; }
+      finally {
+        if (runtime.activity) runtime.activity.tools--;
+        trackTool?.(-1);
+      }
     })) as typeof server.registerTool;
 
   registerPrivilegedBrokerTools(server, runtime.privilegedBroker);
@@ -738,6 +742,7 @@ async function bridgeStatus(runtime: BridgeRuntime): Promise<BridgeStatus> {
     version: "1.1.0",
     buildId: runtime.config.buildId,
     maintenance: runtime.memoryMaintenance?.snapshot(),
+    httpSessions: runtime.sessionStats?.(),
     controller: runtime.controller.status,
     projects: Array.from(runtime.config.projects.values()).map(({ id, name }) => ({ id, name })),
     models: models ?? [],

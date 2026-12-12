@@ -22,6 +22,7 @@ import { createNativeHostTransport } from "./powershell-approval/host-transport.
 
 export interface BridgeRuntime {
   diagnostics?: RuntimeDiagnostics;
+  sessionStats?: import("./http-sessions.js").HttpSessions["snapshot"];
   config: BridgeConfig;
   store: JobStore;
   textBundles: TextBundleStore;
@@ -86,6 +87,7 @@ export async function createBridgeRuntime(config: BridgeConfig, diagnostics?: Ru
   await memoryMaintenance.initialize();
   if (diagnostics) diagnostics.workload = () => ({
     store: store.workload(), appServer:appServer.workload(), controller: controller.pipelineWorkload(), native: conversations.cacheWorkload(),
+    httpSessions: runtime.sessionStats?.(),
     maintenance: memoryMaintenance.snapshot(), http: activity.http, tools: activity.tools,
   });
   memoryMaintenance.start();
@@ -93,7 +95,7 @@ export async function createBridgeRuntime(config: BridgeConfig, diagnostics?: Ru
   // Preflight is an explicit diagnostic action. Startup and pure getters never
   // launch the native helper; missing owner/platform leaves NORMAL/ADMIN closed.
   let closing: Promise<void> | undefined;
-  return { diagnostics, config, store, textBundles, controller, conversations, widgetHtml, privilegedBroker, selfReload, selfReloadHtml,
+  const runtime: BridgeRuntime = { diagnostics, config, store, textBundles, controller, conversations, widgetHtml, privilegedBroker, selfReload, selfReloadHtml,
     memoryMaintenance, activity, maintenanceWork,
     ...review, powershellHost, powershellHostTransport: hostTransport, close: () => closing ??= closeResources([
       () => memoryMaintenance.close(), async () => { await hostTransport?.close(); }, () => selfReload.close(), () => privilegedBroker.close(),
@@ -103,4 +105,5 @@ export async function createBridgeRuntime(config: BridgeConfig, diagnostics?: Ru
         if ((await review.approvalStore.lockDiagnostics()).presence !== "ABSENT") throw new Error("STORE_CLEANUP_UNCERTAIN");
       },
     ]) };
+  return runtime;
 }

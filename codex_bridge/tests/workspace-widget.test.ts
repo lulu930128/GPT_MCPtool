@@ -70,7 +70,7 @@ function modelWidgetFixture() {
 
 test("custom model input survives dynamic options, status refresh, selection reload and effort changes", () => {
   const { api, state, $ } = modelWidgetFixture();
-  assert.deepEqual($("#model").options.slice(1, 4).map((o: any) => o.value), ["gpt-6.2-astra/high", "gpt-6.2-sol/high", "gpt-6.2-sol/medium"]);
+  assert.deepEqual($("#model").options.slice(1, 4).map((o: any) => o.value), ["gpt-6.3-astra/high", "gpt-6.2-sol/high", "gpt-6.2-sol/medium"]);
   assert.equal(api.selectedModelId(), "", "New drafts do not inherit the native default model");
   assert.ok($("#model").options.slice(1, 4).every((o: any) => o.textContent.includes("NOT VERIFIED")));
   assert.deepEqual($("#effort").options.map((o: any) => o.value), [""]);
