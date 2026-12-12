@@ -1,7 +1,7 @@
 # MCP 手動倉交易契約
 
 本文件對齊主 OMI `ManualDeskService` 與 `execution_runtime/read_projection.py`。
-本輪只有 OMI_search source／fixture 修改，沒有部署、登入、送單、正式 DB 或 Runtime 操作。
+模型與 App 的完整權限及兩條受限修訂路由見[交易寫入契約](PublicContract.md#trading-writes)。單筆撤單只針對原委託，仍須查母計畫是否可能續掛。
 
 所有 HTTP 路由位於 `/api/research/conditional-candidates`。
 

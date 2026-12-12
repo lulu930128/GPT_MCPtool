@@ -98,7 +98,7 @@ export function LiveOrderControls({ bridge, id, market, cancelAllowed = true }: 
         catch (err) { if (err instanceof CallError && err.tool === "omi_revise_order_protection" && err.uncertain === false && [400, 403, 404, 405, 422].includes(err.httpStatus ?? 0)) request.current = null; else setUnresolved(true); throw err; }
       }); }}><ProtectionFields value={rules} onChange={setRules} disabled={busy || unresolved}/><button disabled={busy || unresolved}>套用此單停損停利</button></form>}
       {unresolved && <p>修改結果待確認，請讀取此單。</p>}
-      {rules && <p>保護股數：{String(protection.protected_quantity ?? "尚未確認")} 股。此規則由本機執行，成交與出場均以券商回報為準。</p>}
+      {isRecord(protection.rules) && <p>出場規則{protection.rules.enabled === true ? "已啟用" : protection.rules.enabled === false ? "未啟用" : "啟用狀態待確認"}。實際保護就緒狀態待確認，出場以券商回報為準。</p>}
       {!rules && <p>此單未提供可修改的保護設定。</p>}
       <TradeDetails value={data}/>
     </>}

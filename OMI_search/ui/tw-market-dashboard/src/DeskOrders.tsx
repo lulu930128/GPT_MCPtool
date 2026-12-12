@@ -10,7 +10,7 @@ import { localRejection } from "./research-contract";
 import { TradeDetails } from "./TradeFeedback";
 import { OrderTechnicalSummary, type OrderResearchCache } from "./OrderTechnicalSummary";
 import { localStageResult, type LocalStageChange } from "./desk-contract";
-import { brokerReadback, confirmDeskSelection, currentStageDecision, deskCall, deskConnection, deskError, deskOrderRead, deskReviews, pendingSelection, reviewSelection, readStaged, readStageExecution, sameStagedSelection, stageNotAttempted, stageRecord, stageSelection, stageNativeReview, type DeskSelection } from "./desk-contract";
+import { brokerReadback, confirmDeskSelection, currentStageDecision, deskCall, deskConnection, deskError, deskOrderRead, deskReviews, pendingSelection, persistedStageRetry, reviewSelection, readStaged, readStageExecution, sameStagedSelection, stageNotAttempted, stageRecord, stageSelection, stageNativeReview, type DeskSelection } from "./desk-contract";
 
 const record = (value: unknown): UnknownRecord => isRecord(value) ? value : {};
 const text = (value: unknown) => value === null || value === undefined ? "未提供" : String(value);
@@ -49,9 +49,58 @@ export function orderStatus(value: unknown, local = false): string {
     CANCEL_PENDING: "撤銷處理中", CANCELLED: local ? "已取消（本地）" : "已撤銷", UNKNOWN: "待確認", RECONCILING: "核對中" } as Record<string, string>)[String(value)] ?? "狀態待確認";
 }
 
+const notSentReasons: Record<string, string> = {
+  CASH_EXIT_CAPACITY_CHANGED_NOT_SENT: "送單前無法確認有足夠的現股可出場。請核對整股或零股、委託數量、已分配給交易計畫的股數，以及其他未成交委託占用的股數。",
+  PRE_EFFECT_CHECK_FAILED: "送單前檢查未通過，具體原因未確認。",
+  SESSION_NOT_STARTED: "交易連線尚未啟動。",
+  SESSION_DISCONNECTED: "交易連線已中斷。",
+  SESSION_DATE_EXPIRED: "交易連線的交易日已失效。",
+  COMMAND_SESSION_MISMATCH: "委託與目前交易連線不符。",
+  PRICE_PRECISION_LOSS: "委託價格無法精確表示，請核對價格。",
+};
+
+const capacityReasons: Record<string, string> = {
+  POSITION_UNVERIFIED: "無法核實持倉。",
+  REQUEST_EXCEEDS_POSITION: "委託股數超過券商回報的持倉。",
+  POSITION_ALLOCATION_RESTRICTS_MANUAL_EXIT: "可供手動出場的未分配股數不足。",
+  PHYSICAL_CAPACITY_UNAVAILABLE: "扣除占用後，可用股數不足或無法確認。",
+  BROKER_LOT_CAPACITY_UNAVAILABLE: "券商回報的該交易單位可用額度不足或無法確認。",
+};
+
+function reasonCode(value: unknown): string {
+  return typeof value === "string" && /^[A-Z][A-Z0-9_]{0,79}$/.test(value) ? value : "";
+}
+
+function notSentNote(execution: UnknownRecord): string {
+  const code = reasonCode(execution.submit_error);
+  const reason = notSentReasons[code] ?? "具體原因未確認。";
+  const parts = ["未呼叫券商送單。", reason, code ? `（${code}）` : ""];
+  if (code === "CASH_EXIT_CAPACITY_CHANGED_NOT_SENT") {
+    // Use only the frozen preflight facts. Never infer a past refusal from today's inventory.
+    const block = record(execution.submit_capacity_block);
+    const detail = reasonCode(block.reason);
+    if (detail) parts.push(`${capacityReasons[detail] ?? "前檢限制原因未確認。"}（${detail}）`);
+    if (block.lot === "Common" || block.lot === "Odd") parts.push(`前檢單位為${block.lot === "Common" ? "整股" : "零股"}。`);
+    for (const [key, label] of [
+      ["requested_shares", "申請"], ["broker_shares", "券商持倉"], ["managed_shares", "計畫管理"],
+      ["unmanaged_shares", "未分配"], ["disputed_shares", "待釐清"], ["reserved_shares", "已占用"],
+      ["physical_free_shares", "扣除占用後可用"], ["lot_limit_shares", "該單位上限"],
+    ]) {
+      const value = block[key];
+      if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
+        parts.push(`${label} ${value.toLocaleString("zh-TW")} 股。`);
+    }
+  }
+  return parts.join("");
+}
+
+function stageExecution(row: UnknownRecord): UnknownRecord {
+  return record(record(record(record(row.manual_stage).submission).receipt).execution);
+}
+
 export function stageStatus(row: UnknownRecord): { label: string; note: string } {
-  const submission = record(record(row.manual_stage).submission), execution = record(record(submission.receipt).execution);
-  if (execution.submit_stage === "NOT_SENT") return { label: "未送出", note: "送單前檢查未通過，未呼叫券商送單。" };
+  const submission = record(record(row.manual_stage).submission), execution = stageExecution(row);
+  if (execution.submit_stage === "NOT_SENT") return { label: "未送出", note: notSentNote(execution) };
   if (row.lifecycle === "SUBMITTING") return { label: ["DRAFT", "PREVIEW", "CONFIRM"].includes(String(submission.phase)) ? "正在送出" : "送單進度待確認", note: "" };
   if (row.lifecycle === "SUBMISSION_PENDING") return { label: "券商結果待確認", note: submission.phase === "RESULT" ? "送單請求已返回；券商結果待確認。" : "券商結果尚未確認。" };
   if (row.lifecycle === "SUBMISSION_REJECTED") return { label: execution.state === "REJECTED" ? "遭拒絕" : "送單遭拒", note: execution.state === "REJECTED" ? "券商拒單結果已確認。" : "送單流程遭拒，尚無券商拒單證據。" };
@@ -161,9 +210,12 @@ export function DeskOrders({ bridge, active, candidateId, focusStageId, brokerTa
     const card = document.getElementById(`stage-${focusStageId}`);
     if (card && (view !== "staged" || !card.closest("details:not([open])"))) { card.closest("details")?.setAttribute("open", ""); card.focus({ preventScroll: true }); card.scrollIntoView({ block: "nearest" }); focused.current = focusStageId; }
   }, [active, view, focusStageId, stages, stageScope]);
-  // Only this await's terminal NOT_ATTEMPTED receipt can permit an exact local
-  // read to release its latch. Actual/uncertain submissions retain the ID latch.
-  const attemptedStages = useRef(new Map<string, DeskSelection & { notAttempted?: boolean }>());
+  // An exact Backend receipt can release this latch. Actual/uncertain
+  // submissions retain it, including when only the old STAGED row is visible.
+  const attemptedStages = useRef(new Map<string, DeskSelection & {
+    notAttempted: boolean;
+    readback?: UnknownRecord;
+  }>());
   const latestStages = useRef(stages);
   latestStages.current = stages;
   const stageExecutions = useRef(new Map<string, { revision: unknown; digest: unknown; execution: UnknownRecord }>());
@@ -181,22 +233,62 @@ export function DeskOrders({ bridge, active, candidateId, focusStageId, brokerTa
     let row: UnknownRecord | undefined;
     let execution: UnknownRecord | undefined;
     try {
-      const observed = stageRecord(await deskCall(bridge, "omi_read_desk_stage", { id }, signal), record(expected.raw));
+      const observed = stageRecord(await deskCall(bridge, "omi_read_desk_stage", { id }, signal));
+      if (!current()) return;
+      const latest = latestStages.current.find(item => item.id === id);
+      const stale = [expected, latest, pin?.readback].some(item => item &&
+        (Number(observed.revision) < Number(item.revision) ||
+          (observed.revision === item.revision && observed.digest !== item.digest)));
+      if (pin) {
+        if (!stale && observed.id === id
+          && record(observed.manual_stage).original_digest === record(pin.snapshot.manual_stage).original_digest)
+          pin.readback = observed;
+        try {
+          if (stale) throw Error("本地待送單讀回版號已過期");
+          const stage = record(observed.manual_stage);
+          const retry = persistedStageRetry(observed, pin) ||
+            (pin.notAttempted && stage.submission_attempt === undefined && sameStagedSelection(observed, pin));
+          if (retry) {
+            attemptedStages.current.delete(id);
+            setStages(previous => previous.map(item => item.id === id ? observed : item));
+            setUnknown(previous => previous.filter(value => value !== id)); setStageError("");
+            setNotice("本次請求確定未送出；同一掛單讀回一致，可按送單重新核對並手動確認。");
+            return;
+          }
+          if (pin.notAttempted) throw Error("未送出回執之掛單讀回已變更");
+        } catch (err) {
+          if (!pin.notAttempted) throw err;
+          // A completed read showing a change consumes the original-await
+          // proof. Only a matching durable successor can resolve a later read.
+          pin.notAttempted = false;
+          if (!stale && observed.id === id)
+            setStages(previous => previous.map(item => item.id === id && Number(item.revision) <= Number(observed.revision) ? observed : item));
+          setStageError(deskError(err));
+          setNotice("掛單讀回尚未確認，請再讀回，不會自動重送。");
+          throw err;
+        }
+      }
+      stageRecord(observed, record(expected.raw));
       const bound = record(record(record(observed.manual_stage).submission).pin);
       const originalPin = record(record(record(expected.manual_stage).submission).pin);
-      if (observed.id !== id || Number(observed.revision) < Number(expected.revision)
-        || (observed.revision === expected.revision && observed.digest !== expected.digest)
+      if (observed.id !== id || stale
         || record(observed.manual_stage).original_digest !== record(expected.manual_stage).original_digest
         || (originalPin.revision != null && (bound.revision !== originalPin.revision || bound.digest !== originalPin.digest))
         || (pin && (Number(observed.revision) <= pin.revision || bound.revision !== pin.revision || bound.digest !== pin.digest)))
         throw Error("本地待送單讀回 ID／版號／意圖不符");
-      if (!current()) return;
       row = observed;
       setStages(previous => previous.map(item => item.id === id && Number(item.revision) <= Number(observed.revision) ? observed : item));
       const readback = await orders();
       if (!current()) return;
       execution = await readStageExecution(bridge, observed, readback, signal);
-    } catch { /* Incomplete evidence leaves the original submission pending. */ }
+    } catch (err) {
+      if (current() && pin?.notAttempted) {
+        setStageError(deskError(err));
+        setNotice("本次請求確定未送出；掛單讀回尚未確認，請再讀回，不會自動重送。");
+        return;
+      }
+      // Incomplete evidence leaves the original submission pending.
+    }
     finally {
       if (stageReads.current.get(id) === token) stageReads.current.delete(id);
     }
@@ -315,7 +407,7 @@ export function DeskOrders({ bridge, active, candidateId, focusStageId, brokerTa
         if (bound.revision !== pin.revision || bound.digest !== pin.digest) throw Error("確認回應未綁定原 revision / digest");
         // Keep all returned states visible. A fulfilled call alone is not success.
         setStages(previous => previous.map(item => item.id === pin.id && Number(item.revision) <= Number(row.revision) ? row : item));
-        setNotice(`原 ID ${pin.id} · Backend 狀態 ${text(record(row.manual_stage).state)}；僅讀回，不重送。`);
+        setNotice(stageExecution(row).submit_stage === "NOT_SENT" ? stageStatus(row).note : `原 ID ${pin.id} · Backend 狀態 ${text(record(row.manual_stage).state)}；僅讀回，不重送。`);
       } else setNotice(`已取得回應；以讀回狀態為準：${text(record(receipt).state)}`);
     }
     catch (err) {
@@ -357,35 +449,7 @@ export function DeskOrders({ bridge, active, candidateId, focusStageId, brokerTa
     }
     if (view === "staged" && stageReads.current.get(id) === generation.current) return;
     const token = ++generation.current;
-    if (retry?.notAttempted) {
-      // Native never started for this request. Its absence must not prevent the
-      // Backend-owned local exact read; a list read alone cannot release this.
-      try {
-        const value = await deskCall(bridge, "omi_read_desk_stage", { id });
-        if (token !== generation.current || attemptedStages.current.get(id) !== retry) return;
-        const observed = stageRecord(value);
-        let row: UnknownRecord;
-        try { row = sameStagedSelection(observed, retry); }
-        catch (err) {
-          // A completed read showing a changed/claimed stage consumes this
-          // retry proof. A later stale STAGED snapshot must never resurrect it.
-          retry.notAttempted = false;
-          setUnknown(previous => previous.includes(id) ? previous : [...previous, id]);
-          setStages(previous => previous.map(item => item.id === id && observed.id === id && Number(item.revision) <= Number(observed.revision) ? observed : item));
-          throw err;
-        }
-        attemptedStages.current.delete(id);
-        setStages(previous => previous.map(item => item.id === id ? row : item));
-        setUnknown(previous => previous.filter(value => value !== id)); setStageError("");
-        setNotice("本次請求確定未送出；同一掛單讀回一致，可按送單重新核對並手動確認。");
-      } catch (err) {
-        if (token !== generation.current || attemptedStages.current.get(id) !== retry) return;
-        setStageError(deskError(err));
-        setNotice("本次請求確定未送出；掛單讀回尚未確認，請再讀回，不會自動重送。");
-      }
-      return;
-    }
-    if (view === "staged" && (retry || unresolvedSubmission(expected))) {
+    if (retry?.notAttempted || (view === "staged" && (retry || unresolvedSubmission(expected)))) {
       const signal = stageReadSignal.current;
       return readSubmission(expected, token,
         async () => brokerReadback(await deskCall(bridge, "omi_read_desk_orders", {}, signal), "orders"), signal);
@@ -421,7 +485,7 @@ export function DeskOrders({ bridge, active, candidateId, focusStageId, brokerTa
         return;
       }
       setUnknown(previous => previous.filter(value => value !== id));
-      setNotice(`原 ID ${id} · ${text(row.lifecycle)}；讀回不代表重送。`);
+      setNotice(stageExecution(row).submit_stage === "NOT_SENT" ? stageStatus(row).note : `原 ID ${id} · ${text(row.lifecycle)}；讀回不代表重送。`);
     } catch (err) { setStageError(deskError(err)); setUnknown(previous => previous.includes(id) ? previous : [...previous, id]); }
   };
   const changeStage = async (row: UnknownRecord, raw?: UnknownRecord) => {
@@ -494,6 +558,7 @@ export function DeskOrders({ bridge, active, candidateId, focusStageId, brokerTa
     groups[group].push(item);
   }
   const { current: mainStages, history: historyStages, review: reviewStages, submitted: submittedStages } = groups;
+  const submittedTitle = submittedStages.some(item => stageExecution(item.row).submit_stage === "NOT_SENT") ? "當日委託結果" : "當日已送委託";
   const historyCount = historyStages.length + groups.historyReview.length + groups.undated.length;
   const historySelected = view === "staged" && stageScope === "history";
   const stageCard = (item: typeof stageViews[number], createdAt?: string | null, readOnly = false) => {
@@ -504,11 +569,12 @@ export function DeskOrders({ bridge, active, candidateId, focusStageId, brokerTa
         const locked = localBusyIds.includes(String(row.id)) || unknown.includes(String(row.id)) || attemptedStages.current.has(String(row.id));
         const needsRead = unknown.includes(String(row.id)) || !!stageError || attemptedStages.current.has(String(row.id)) || String(row.lifecycle).startsWith("SUBMISSION_") || ["SUBMITTING", "SUBMITTED"].includes(String(row.lifecycle));
         const status = stageStatus(row);
-        const receiptExecution = record(record(record(record(row.manual_stage).submission).receipt).execution);
+        const receiptExecution = stageExecution(row);
+        const notSent = receiptExecution.submit_stage === "NOT_SENT";
         const observed = view === "staged" ? stageObservation(row) : undefined;
         const awaitingSubmission = view === "staged" && (unresolvedSubmission(row) || (item.submitted && attemptedStages.current.has(String(row.id))));
         const deadlinePassed = validity.state === "CURRENT" && Date.parse(String(validity.expires_at)) <= now;
-        const label = readOnly && row.lifecycle === "STAGED" && deadlinePassed ? "本次確認期限已過" : view === "staged" && validity.state === "EXPIRED" && row.lifecycle === "STAGED" ? "草稿已到期"
+        const label = notSent ? status.label : readOnly && row.lifecycle === "STAGED" && deadlinePassed ? "本次確認期限已過" : view === "staged" && validity.state === "EXPIRED" && row.lifecycle === "STAGED" ? "草稿已到期"
           : readOnly && row.lifecycle === "STAGED" && currentStageDecision(row, now) ? "待送出"
           : readOnly && row.lifecycle === "STAGED" ? (validity.reason === "STAGE_OUTSIDE_ENTRY_WINDOW" ? "研究進場窗口外" : "有效期待核對")
           : observed ? executionStatus(observed) : awaitingSubmission ? "待核對" : readOnly && receiptExecution.state ? executionStatus(receiptExecution) : createdAt !== undefined
@@ -518,14 +584,15 @@ export function DeskOrders({ bridge, active, candidateId, focusStageId, brokerTa
         return <article id={`stage-${row.id}`} tabIndex={-1} data-highlighted={row.id === focusStageId} className="workspace-desk-row workspace-order-card" key={String(row.id)} aria-label={`${text(raw.symbol)} 本地掛單`}>
           <header className="workspace-order-card-heading"><div><strong className="workspace-order-symbol">{text(raw.symbol)}{!readOnly && <StockName bridge={bridge} symbol={String(raw.symbol ?? "")} market={item.market}/>}</strong><span className="workspace-order-direction" data-side={text(raw.action)}>{orderDirection(raw)}</span></div><span className="workspace-order-status">{label}</span></header>
           <dl className="workspace-order-facts" data-side={text(raw.action)}><div><dt>委託限價 · {raw.market === "US" ? "USD" : "TWD"}</dt><dd className="workspace-order-tint">{orderPrice(raw.price)}</dd></div><div><dt>委託數量</dt><dd className="workspace-order-tint">{orderQuantity(raw.lot, raw.quantity_shares)}</dd></div>{item.submitted && <div><dt>原委託日</dt><dd>{item.date ?? "待核對"}</dd></div>}{linked && <div><dt>已成交</dt><dd>{text(execution.filled_shares)} 股</dd></div>}</dl>
+          {notSent && <p role="status" className="workspace-ticket-note" style={{ overflowWrap: "anywhere" }}>{status.note}</p>}
           {createdAt !== undefined && <p className="workspace-ticket-note">委託建立：{orderCreatedLabel(createdAt)}{createdAt ? "（台北）" : " · 列於已知時間之後"}</p>}
-          {createdAt !== undefined && !cancelOrder && <p className="workspace-ticket-note">已知成交 {text((linked ? execution : receiptExecution).filled_shares)} 股 · 剩餘待回報{!linked ? " · 依原送單回覆，請讀回核對" : ""}</p>}
+          {!notSent && createdAt !== undefined && !cancelOrder && <p className="workspace-ticket-note">已知成交 {text((linked ? execution : receiptExecution).filled_shares)} 股 · 剩餘待回報{!linked ? " · 依原送單回覆，請讀回核對" : ""}</p>}
           {observed && typeof observed.broker_order_id === "string" && <p className="workspace-ticket-note">券商單號 {observed.broker_order_id}</p>}
           {observed?.reconcile_required === true && <p className="workspace-ticket-note">成交與剩餘數量待核對</p>}
-          {!observed && item.needsCheck && item.submitted && <p className="workspace-ticket-note">待核對 · 請讀回</p>}
+          {!notSent && !observed && item.needsCheck && item.submitted && <p className="workspace-ticket-note">待核對 · 請讀回</p>}
           {readOnly && <p className="workspace-ticket-note" style={{ overflowWrap: "anywhere" }}>建立日（台北）{text(stageCreatedDay(row, now))} · 原 ID {text(row.id)} · {text(row.lifecycle)}</p>}
           {!readOnly && !awaitingSubmission && <>{cancelOrder && <BrokerOrderControls bridge={bridge} order={cancelOrder} onRead={refresh}/>}
-          {item.submitted && !cancelOrder && <div><button type="button" disabled>撤銷剩餘委託</button><p role="status" className="workspace-ticket-note">{item.reason || "尚未取得可撤的券商剩餘委託，請讀回此單核對。"}</p></div>}
+          {!notSent && item.submitted && !cancelOrder && <div><button type="button" disabled>撤銷剩餘委託</button><p role="status" className="workspace-ticket-note">{item.reason || "尚未取得可撤的券商剩餘委託，請讀回此單核對。"}</p></div>}
           {executionId && <LiveOrderControls bridge={bridge} id={executionId} market={item.market} cancelAllowed={view === "orders" && item.market === "US"}/>}
           {cancelOrder && <p className="workspace-ticket-note">券商剩餘 {remainingShares(cancelOrder.row)}</p>}</>}
           {unknown.includes(String(row.id)) && <p role="status">操作結果待確認 · 請讀回</p>}
@@ -546,7 +613,7 @@ export function DeskOrders({ bridge, active, candidateId, focusStageId, brokerTa
         <div className="workspace-order-pair"><button type="submit" className="workspace-order-action" data-side={text(edit.raw.action)} disabled={localBusyIds.includes(String(edit.row.id)) || unknown.includes(String(edit.row.id))}>儲存修改</button><button type="button" disabled={localBusyIds.includes(String(edit.row.id))} onClick={() => setEdit(null)}>關閉修改</button></div>
       </form>}
           {!readOnly && <OrderTechnicalSummary bridge={bridge} symbol={String(raw.symbol ?? "")} market={item.market} cache={researchCache.current}/>}
-          <TradeDetails value={{ local: row, reason: awaitingSubmission ? undefined : item.reason, ...(observed ? { readback: observed } : linked ? { readback: { trade_date: data?.trade_date, queried_at: data?.queried_at, quality: data?.quality, review: linked } } : {}) }}><p>本地紀錄：{status.label}。{status.note}</p>{(observed || linked) && <p>委託讀回：{executionStatus(observed ?? execution)}。</p>}</TradeDetails>
+          <TradeDetails value={notSent ? undefined : { local: row, reason: awaitingSubmission ? undefined : item.reason, ...(observed ? { readback: observed } : linked ? { readback: { trade_date: data?.trade_date, queried_at: data?.queried_at, quality: data?.quality, review: linked } } : {}) }}><p>本地紀錄：{status.label}。{status.note}</p>{(observed || linked) && <p>委託讀回：{executionStatus(observed ?? execution)}。</p>}</TradeDetails>
         </article>;
   };
   if (view === "orders") {
@@ -591,7 +658,7 @@ export function DeskOrders({ bridge, active, candidateId, focusStageId, brokerTa
         <section aria-label="本地目前委託">{view === "staged" && <h4>今日待送單（{mainStages.length}）</h4>}{mainStages.map(item => stageCard(item))}
           {mainStages.length === 0 && !stageError && <p>{reading ? "正在讀取清單…" : "目前沒有待送單。"}</p>}
         </section>
-        {submittedStages.length > 0 && <section aria-label="當日已送委託"><h4>當日已送委託（{submittedStages.length}）</h4>{submittedStages.map(item => stageCard(item, undefined, true))}</section>}
+        {submittedStages.length > 0 && <section aria-label={submittedTitle}><h4>{submittedTitle}（{submittedStages.length}）</h4>{submittedStages.map(item => stageCard(item, undefined, true))}</section>}
         {groups.inactive.length > 0 && <section aria-label="當日草稿紀錄"><h4>當日草稿紀錄（{groups.inactive.length}）</h4>{groups.inactive.map(item => stageCard(item, undefined, true))}</section>}
         {reviewStages.length > 0 && <details className="workspace-order-details" aria-label="當日待核對"><summary>當日待核對（{reviewStages.length}）</summary>{reviewStages.map(item => stageCard(item, undefined, true))}</details>}
         {view !== "staged" && historyStages.length > 0 && <details className="workspace-order-details" aria-label="本地已結案與歷史紀錄"><summary>已結案／歷史紀錄（{historyStages.length}）</summary>{historyStages.map(item => stageCard(item))}</details>}
@@ -599,7 +666,7 @@ export function DeskOrders({ bridge, active, candidateId, focusStageId, brokerTa
 
       {stageError && <details className="workspace-order-details"><summary>開發診斷</summary><pre>{stageError}</pre></details>}
     </section>
-    {notice && !selection && <div><p role="status">{unknown.length > 0 && /^(UNKNOWN|準備結果 UNKNOWN|本地操作結果待確認)/.test(notice) ? "操作結果待確認 · 請讀回" : /^本地操作未完成/.test(notice) ? "修改未完成 · 請核對或讀回" : /^(已刪除|修改已儲存|本地修改已確認|本地待送單已更新|本次請求確定未送出)/.test(notice) ? notice : "請核對清單狀態"}</p><TradeDetails value={notice}/></div>}
+    {notice && !selection && <div><p role="status" style={{ overflowWrap: "anywhere" }}>{unknown.length > 0 && /^(UNKNOWN|準備結果 UNKNOWN|本地操作結果待確認)/.test(notice) ? "操作結果待確認 · 請讀回" : /^本地操作未完成/.test(notice) ? "修改未完成 · 請核對或讀回" : /^(未呼叫券商送單|已刪除|修改已儲存|本地修改已確認|本地待送單已更新|本次請求確定未送出)/.test(notice) ? notice : "請核對清單狀態"}</p><TradeDetails value={notice}/></div>}
     {view !== "staged" && <section aria-label="券商委託">
       <div className="candidate-heading"><h3>券商委託</h3><button type="button" disabled={busy} onClick={() => void refresh()}>更新委託</button></div>
       {brokerFocusNotice && <p role="status">{brokerFocusNotice}</p>}
@@ -663,11 +730,16 @@ export function FillCapsules({ rows, bridge }: { rows: UnknownRecord[]; bridge?:
   </article>)}</>;
 }
 
+function inventoryShares(value: unknown) {
+  return value == null ? "股數待核" : text(value) + " 股";
+}
+
 export function InventoryCapsules({ inventory, bridge }: { inventory: UnknownRecord; bridge?: CandidateBridge }) {
   const groups = inventoryPresentation(inventory);
   const entry = ({ type, name, row, balance }: InventoryEntry, index: number) => <section className="workspace-readback-entry" key={`${type}-${index}`} aria-label={`${name} ${text(row.symbol)} 庫存`}>
-    <div className="workspace-readback-entry-heading"><strong>{name}</strong>{balance === "unknown" && <span>餘額待確認</span>}</div>
-    <dl className="workspace-order-facts"><div><dt>{type === "short_selling" ? "融券餘額（待回補）" : "今日餘額"}</dt><dd>{text(row.reported_total_shares)} 股</dd></div><div><dt>券商可出清 / 可下單</dt><dd>可出清 {text(row.closeable_shares)} 股<br/>可下單 {text(row.orderable_shares)} 股</dd></div></dl>
+    <div className="workspace-readback-entry-heading"><strong>{name}</strong>{row.quantity_verified === true && row.reported_total_shares === 0
+      ? <span>券商已確認 0 股</span> : balance === "unknown" && <span>餘額待確認</span>}</div>
+    <dl className="workspace-order-facts"><div><dt>{type === "short_selling" ? "融券餘額（待回補）" : "今日餘額"}</dt><dd>{inventoryShares(row.reported_total_shares)}{type !== "cash" && row.reported_total_shares == null && row.reported_quantity != null && <small> · 券商原值 {text(row.reported_quantity)}（單位待核）</small>}</dd></div><div><dt>券商可出清 / 可下單</dt><dd>可出清 {inventoryShares(row.closeable_shares)}<br/>可下單 {inventoryShares(row.orderable_shares)}</dd></div></dl>
     {type === "cash" && <p className="workspace-ticket-note">零股欄位 {text(row.odd_shares)} 股（不另加總） · 零股可出清 {text(row.odd_closeable_shares)} 股</p>}
   </section>;
   const cards = (stocks: typeof groups.nonzero) => stocks.map(group => {
@@ -681,11 +753,11 @@ export function InventoryCapsules({ inventory, bridge }: { inventory: UnknownRec
   return <>
     {cards(groups.nonzero)}
     {groups.unknown.length > 0 && <section aria-label="庫存餘額待確認"><h4>餘額待確認</h4><p className="workspace-ticket-note">欄位缺漏或未知，不視為零。</p>{cards(groups.unknown)}</section>}
-    {groups.zero.length > 0 && <section className="workspace-zero-inventory" aria-label="零餘額紀錄"><TradeDetails label={`零餘額紀錄 · ${groups.zero.length} 檔`}><p>僅列出本次已回報為零的欄位；零值不代表已確認空手。</p>{cards(groups.zero)}</TradeDetails></section>}
+    {groups.zero.length > 0 && <section className="workspace-zero-inventory" aria-label="零餘額紀錄"><TradeDetails label={`零餘額紀錄 · ${groups.zero.length} 檔`}><p>逐列顯示券商回報與確認狀態。</p>{cards(groups.zero)}</TradeDetails></section>}
     <div className="workspace-inventory-status">{inventoryTypes.map(([key, name]) => {
       const part = record(inventory[key]);
       return <section key={key} aria-label={`${name}券商庫存`}><h4>{name}回報 · {part.quality === "KNOWN" ? "已回報" : part.quality === "UNKNOWN" ? "未知" : "部分回報"}</h4>
-        {part.complete !== true && <p>資料不全，零值不代表已確認空手。</p>}
+        {part.complete !== true && <p>此類回報不完整，缺列的持倉狀態仍待確認。</p>}
         <p>查詢時間 {text(part.queried_at)} · 券商資料時間 {text(part.source_as_of)}</p>
         {!Array.isArray(part.items) ? <p>庫存未知，不視為零</p> : part.items.length === 0 && <p>{part.complete === true && part.empty_confirmed === true ? "已確認此類無持倉" : "本次未回傳庫存列，尚不能確認空手。"}</p>}
         <p>券商回報數量不等同交易授權；下單仍由既有風控驗證。</p>

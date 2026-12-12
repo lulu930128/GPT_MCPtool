@@ -90,25 +90,43 @@ export async function confirmDeskSelection(bridge: CandidateBridge, selection: D
     { id: selection.id, expected_revision: selection.revision, expected_digest: selection.digest });
 }
 
-// Wire receipt validation only. No inference from HTTP status, error text or a
-// STAGED snapshot. This must be called on the error from this exact await.
-export function stageNotAttempted(error: unknown, pin: DeskSelection): boolean {
-  if (pin.kind !== "staged" || !(error instanceof CallError) || error.httpStatus !== 503
-    || error.tool !== "omi_confirm_desk_staged") return false;
-  const body = record(error.backendError);
-  const envelope = record(body.error), detail = record(envelope.detail);
-  const attempt = record(detail.submission_attempt);
-  return typeof envelope.code === "string" && !!envelope.code && typeof envelope.request_id === "string" && !!envelope.request_id
-    && detail.retry_policy === "EXPLICIT_RETRY_SAME_STAGE"
+function matchesNotAttempted(value: unknown, pin: DeskSelection): boolean {
+  const attempt = record(value);
+  return pin.kind === "staged"
     && attempt.contract === "omi.execution.submission-attempt.v1" && attempt.outcome === "NOT_ATTEMPTED"
     && attempt.phase === "READINESS" && attempt.native_command_started === false
     && attempt.candidate_id === pin.id && attempt.candidate_revision === pin.revision && attempt.candidate_digest === pin.digest;
 }
 
+// Use only the typed error from this exact await.
+export function stageNotAttempted(error: unknown, pin: DeskSelection): boolean {
+  if (pin.kind !== "staged" || !(error instanceof CallError) || error.httpStatus !== 503
+    || error.tool !== "omi_confirm_desk_staged") return false;
+  const body = record(error.backendError);
+  const envelope = record(body.error), detail = record(envelope.detail);
+  return typeof envelope.code === "string" && !!envelope.code && typeof envelope.request_id === "string" && !!envelope.request_id
+    && detail.retry_policy === "EXPLICIT_RETRY_SAME_STAGE"
+    && matchesNotAttempted(detail.submission_attempt, pin);
+}
+
+// The Candidate writer appends the terminal receipt at the successor revision.
+// That revision fences every in-flight confirmation using the old pin.
+export function persistedStageRetry(value: unknown, pin: DeskSelection): boolean {
+  const row = stageRecord(value, record(pin.snapshot.raw));
+  const stage = record(row.manual_stage);
+  return row.id === pin.id && row.revision === pin.revision + 1 && row.digest !== pin.digest
+    && row.state === "ACTIVE" && row.lifecycle === "STAGED" && stage.state === "STAGED" && stage.submission === null
+    && stage.original_digest === record(pin.snapshot.manual_stage).original_digest
+    && record(row.raw).account_id === record(pin.snapshot.raw).account_id
+    && matchesNotAttempted(stage.submission_attempt, pin);
+}
+
 export function sameStagedSelection(value: unknown, pin: DeskSelection): UnknownRecord {
   const row = stageRecord(value, record(pin.snapshot.raw));
   const current = stageSelection(row);
-  if (row.state !== "ACTIVE" || current.id !== pin.id || current.revision !== pin.revision || current.digest !== pin.digest)
+  if (current.id !== pin.id || current.revision !== pin.revision || current.digest !== pin.digest
+    || record(row.manual_stage).original_digest !== record(pin.snapshot.manual_stage).original_digest
+    || record(row.raw).account_id !== record(pin.snapshot.raw).account_id)
     throw Error("未送出回執之掛單讀回已變更；保留鎖定，只讀回");
   return row;
 }

@@ -11,6 +11,19 @@ SOURCE = Path(r"C:\project\Open Market Intelligence\agents\omi_mcp_server\tw_mar
 
 for path in [ROOT / "server.py", ROOT / "http_server.py", *sorted((ROOT / "tests").glob("*.py"))]:
     ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
+server = load_source()
+rows = server.public_inventory(server.PUBLIC_TOOLS)
+listed = [row for row in rows if row["listed"]]
+assert len({row["name"] for row in listed}) == len(listed)
+assert {row["route"] for row in listed if row["method"] == "RENDER"} == {
+    resource["uri"] for resource in server._tw_dashboard_resources_for_client()
+}
+assert {row["name"] for row in listed if "model" not in row["visibility"]} == {
+    "omi_confirm_desk_staged", "omi_confirm_desk_review", "omi_approve_candidate_pending",
+    "omi_arm_trade_plan", "omi_resume_trade_plan", "omi_enable_protection_trade_plan",
+    "omi_revise_trade_plan", "omi_revise_order_protection",
+}
+print("Workspace bindings and App-only visibility OK")
 snapshot_bytes = (ROOT / "tw_market_dashboard_contract_snapshot.json").read_bytes()
 assert snapshot_bytes == SOURCE.read_bytes(), "Generated snapshot differs from main OMI"
 snapshot = json.loads(snapshot_bytes)
@@ -38,14 +51,4 @@ assert research["outputSchema"]["type"] == "object"
 variants = load_core()._workspace_response_constants(research["outputSchema"])
 assert {item["version"] for item in variants} == {"omi.tw_stock_research.v1", "omi.tw_stock_research.workspace.v1", "omi.tw_stock_research.technical.v2"}
 assert next(item for item in variants if item["version"].endswith("workspace.v1"))["max_bytes"] == 131072
-server = load_source()
-rows = server.public_inventory(server.PUBLIC_TOOLS)
-listed = [row for row in rows if row["listed"]]
-assert len({row["name"] for row in listed}) == len(listed)
-assert {row["route"] for row in listed if row["method"] == "RENDER"} == {
-    resource["uri"] for resource in server._tw_dashboard_resources_for_client()
-}
-assert {row["name"] for row in listed if "model" not in row["visibility"]} == {
-    name for name, (method, _, _) in server.CANDIDATE_ROUTES.items() if method != "GET"
-}
 print(f"Generated workspace contracts, visibility and bindings OK; digest {digest}; byte parity OK")

@@ -141,8 +141,12 @@ test("staged HTTP error crosses the real Apps bridge unchanged and toolValue ret
 
 const nativeDeskTools = [
   "omi_create_desk_draft", "omi_read_desk_orders", "omi_read_desk_status",
+  "omi_read_desk_stage", "omi_read_desk_staged",
   "omi_read_desk_fills", "omi_read_desk_inventory", "omi_confirm_desk_review", "omi_confirm_desk_staged",
   "omi_prepare_candidate_pending", "omi_approve_candidate_pending",
+  "omi_list_trade_plans", "omi_read_trade_plan", "omi_create_trade_plan", "omi_revise_trade_plan",
+  "omi_arm_trade_plan", "omi_pause_trade_plan", "omi_resume_trade_plan", "omi_cancel_trade_plan", "omi_delete_trade_plan",
+  "omi_enable_protection_trade_plan", "omi_disable_protection_trade_plan",
 ];
 const intentArgs = { client_intent_id: "synthetic-intent", id: "synthetic-review", expected_revision: 7, digest: "synthetic-digest" };
 
@@ -163,14 +167,14 @@ for (const name of nativeDeskTools) {
   });
   for (const mode of ["timeout", "abort", "503", "409"]) {
     test(`${name} ${mode} never resends or accepts a late response`, async () => {
-      await harness(async ({ bridge, calls, reply, expire }) => {
+      await harness(async ({ bridge, calls, reply, advance }) => {
         const controller = new AbortController();
         const pending = bridge.callTool(name, intentArgs, controller.signal);
         const error = { code: Number(mode), message: "EXECUTOR_RESPONSE_UNKNOWN" };
         const rejected = assert.rejects(pending, mode === "timeout" ? /tools\/call timed out/
           : mode === "abort" ? { name: "AbortError" } : value => value === error);
         await tick();
-        if (mode === "timeout") expire();
+        if (mode === "timeout") { advance(74_999); await tick(); assert.deepEqual(calls, ["bridge"]); advance(1); }
         else if (mode === "abort") controller.abort();
         else reply({ error });
         await rejected;
@@ -190,7 +194,7 @@ for (const name of nativeDeskTools) {
   }
 }
 
-for (const name of ["omi_read_tw_workspace_header", "omi_read_tw_stock_chart", "omi_ask", "omi_read_candidate_pending", "omi_create_candidate", "omi_read_runtime_status", "omi_read_desk_staged", "omi_read_desk_stage"]) {
+for (const name of ["omi_read_tw_workspace_header", "omi_read_tw_stock_chart", "omi_ask", "omi_read_candidate_pending", "omi_create_candidate", "omi_read_runtime_status"]) {
   test(`${name} retains the 20s default`, async () => {
     await harness(async ({ bridge, reply }) => {
       const pending = bridge.callTool(name, args);

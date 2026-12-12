@@ -110,3 +110,37 @@ test("affected UI remains valid UTF-8 with required Traditional Chinese and no r
     assert.ok(source.includes(file === "DeskOrders.tsx" ? "開發診斷" : "詳細資訊與技術紀錄"));
   }
 });
+
+test("2345 cash exit confirmation preserves shares and shows board lots only for Common", () => {
+  for (const [lot, quantity_shares, expected] of [["Odd", 23, "零股 23 股"], ["Common", 2000, "整股 2 張（2,000 股）"]] as const) {
+    const selection = stageSelection(fixtureStage({ symbol: "2345", action: "Sell", condition: "CASH", lot, quantity_shares }));
+    const before = JSON.stringify(selection);
+    const [visible] = renderToStaticMarkup(createElement(SendOrderModal, { selection, busy: false, notice: "", cancel() {}, confirm() {} })).split("<details");
+    assert.match(visible, /2345/);
+    assert.match(visible, /現股賣出/);
+    assert.ok(visible.includes(expected));
+    assert.equal(JSON.stringify(selection), before);
+  }
+});
+
+test("NOT_SENT explains only frozen preflight facts, preserves safe codes and omits arbitrary details", () => {
+  const note = (submit_error: unknown, submit_capacity_block?: unknown, submit_stage = "NOT_SENT") =>
+    stageStatus({ manual_stage: { submission: { receipt: { execution: { submit_stage, submit_error, submit_capacity_block } } } } }).note;
+  const code = "CASH_EXIT_CAPACITY_CHANGED_NOT_SENT";
+  const legacy = note(code);
+  for (const word of [code, "未呼叫券商送單", "整股", "零股", "委託數量", "交易計畫", "未成交"]) assert.ok(legacy.includes(word));
+  assert.doesNotMatch(legacy, /0 股|未分配股數不足/);
+  const detail = note(code, { reason: "POSITION_ALLOCATION_RESTRICTS_MANUAL_EXIT", lot: "Odd", requested_shares: 23,
+    broker_shares: 23, managed_shares: 23, unmanaged_shares: 0, reserved_shares: 0, lot_limit_shares: null,
+    disputed_shares: -1, physical_free_shares: "secret", allocations: { secret: 23 } });
+  assert.match(detail, /未分配股數不足.*POSITION_ALLOCATION_RESTRICTS_MANUAL_EXIT.*零股.*申請 23 股.*計畫管理 23 股.*未分配 0 股.*已占用 0 股/);
+  assert.doesNotMatch(detail, /secret|待釐清|該單位上限/);
+  assert.match(note(code, { reason: "BROKER_LOT_CAPACITY_UNAVAILABLE", lot: "Common", lot_limit_shares: 0 }), /額度不足或無法確認.*整股.*該單位上限 0 股/);
+  assert.match(note("SESSION_DISCONNECTED"), /連線已中斷.*SESSION_DISCONNECTED/);
+  assert.match(note("NEW_CHECK_FAILED"), /具體原因未確認.*NEW_CHECK_FAILED/);
+  for (const error of [null, {}, "secret=<html>", "X".repeat(200)]) {
+    assert.match(note(error), /未呼叫券商送單.*具體原因未確認/);
+    assert.doesNotMatch(note(error), /secret|html|XXXXX|交易計畫/);
+  }
+  assert.doesNotMatch(note(code, {}, "RETURNED"), /未呼叫券商|交易計畫/);
+});

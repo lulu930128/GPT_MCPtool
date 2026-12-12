@@ -599,6 +599,119 @@ test("NOT_ATTEMPTED unlocks only after exact local read; a new modal needs a new
   assert.equal(calls.filter(name => name === "omi_confirm_desk_staged").length, 2, "explicit new user confirmation only");
 });
 
+function withPersistedAttempt(original: any) {
+  const error: any = fixtureSubmissionError(original);
+  return { ...original, revision: original.revision + 1, digest: "d".repeat(64), event: "MANUAL_SUBMIT_NOT_ATTEMPTED",
+    manual_stage: { ...original.manual_stage,
+      submission_attempt: error.structuredContent.backend_error.error.detail.submission_attempt } };
+}
+
+for (const mode of ["lost response", "invalidated confirm", "typed 503"]) test(`persisted receipt recovers ${mode} and only a fresh modal sends the new pin`, async () => {
+  const original: any = fixtureStage({ symbol: "3711" });
+  const recovered = withPersistedAttempt(original);
+  const confirms: Record<string, unknown>[] = [];
+  let detail = original, listed = original, decide!: (response: unknown) => void;
+  let reject!: (error: Error) => void;
+  const h = harness("DeskOrders", { async callTool(name, args) {
+    if (name === "omi_read_desk_staged") return { structuredContent: { result: [listed] } };
+    if (name === "omi_read_desk_stage") {
+      assert.deepEqual({ ...args }, { id: original.id });
+      return { structuredContent: detail };
+    }
+    if (name === "omi_read_desk_orders") throw Error("synthetic Native offline");
+    assert.equal(name, "omi_confirm_desk_staged");
+    confirms.push({ ...args });
+    if (confirms.length > 1) throw Error("synthetic second request timeout");
+    return new Promise((resolve, fail) => { decide = resolve; reject = fail; });
+  } }, undefined, { view: "staged" });
+  await h.settle(); h.click("送單");
+  const old = h.find(node => typeof node.type === "function" && node.type.name === "SendOrderModal");
+  old.props.confirm(); await h.settle();
+  if (mode === "invalidated confirm") h.invalidate();
+  if (mode === "typed 503") { detail = recovered; decide(fixtureSubmissionError(original)); }
+  else {
+    reject(Error("synthetic confirm response lost")); await h.settle();
+    assert.match(h.text(), /操作結果待確認/);
+    assert.equal(h.hasEnabledButton("送單"), false);
+    // A list row carrying the receipt still requires an exact detail read.
+    listed = recovered; h.click("更新清單"); await h.settle();
+    assert.equal(h.hasEnabledButton("送單"), false);
+    detail = recovered; h.click(mode === "lost response" ? "讀回" : "更新清單");
+  }
+  await h.settle();
+  assert.equal(h.hasEnabledButton("送單"), true);
+  assert.doesNotMatch(h.text(), /UNKNOWN|操作結果待確認/);
+  old.props.confirm(); await h.settle();
+  const originalPin = { id: original.id, expected_revision: original.revision, expected_digest: original.digest };
+  assert.deepEqual(confirms, [originalPin]);
+  h.click("送單");
+  const next = h.find(node => typeof node.type === "function" && node.type.name === "SendOrderModal");
+  old.props.confirm(); assert.equal(confirms.length, 1);
+  next.props.confirm(); next.props.confirm(); await h.settle();
+  assert.deepEqual(confirms, [originalPin, { id: original.id, expected_revision: recovered.revision, expected_digest: recovered.digest }]);
+  assert.equal(h.hasEnabledButton("送單"), false, "the old receipt cannot unlock the second pin");
+});
+
+for (const [label, corrupt] of Object.entries<(row: any, old: any) => void>({
+  "old STAGED without receipt": (row, old) => Object.assign(row, old),
+  "same revision": (row, old) => { row.revision = old.revision; row.digest = old.digest; },
+  "unchanged digest": (row, old) => { row.digest = old.digest; },
+  "later revision carrying the old receipt": row => row.revision++,
+  "different candidate": row => row.id = "another-stage",
+  "different account": row => row.raw = { ...row.raw, account_id: "another-account" },
+  "different original digest": row => row.manual_stage.original_digest = "e".repeat(64),
+  "receipt for another candidate": row => row.manual_stage.submission_attempt.candidate_id = "another-stage",
+  "receipt for another revision": row => row.manual_stage.submission_attempt.candidate_revision++,
+  "receipt for another digest": row => row.manual_stage.submission_attempt.candidate_digest = "e".repeat(64),
+  "Native command started": row => row.manual_stage.submission_attempt.native_command_started = true,
+  "existing submission": row => row.manual_stage.submission = { phase: "DRAFT" },
+  "claim": row => { row.lifecycle = row.manual_stage.state = "SUBMITTING"; },
+})) test(`persisted receipt keeps UNKNOWN on ${label}`, async () => {
+  const original: any = fixtureStage(), detail = withPersistedAttempt(original);
+  corrupt(detail, original);
+  let confirms = 0;
+  const h = harness("DeskOrders", { async callTool(name) {
+    if (name === "omi_read_desk_staged") return { structuredContent: { result: [original] } };
+    if (name === "omi_read_desk_stage") return { structuredContent: detail };
+    if (name === "omi_read_desk_orders") throw Error("synthetic Native offline");
+    assert.equal(name, "omi_confirm_desk_staged"); confirms++;
+    throw Error("synthetic confirm response lost");
+  } }, undefined, { view: "staged" });
+  await h.settle(); h.click("送單");
+  h.find(node => typeof node.type === "function" && node.type.name === "SendOrderModal").props.confirm();
+  await h.settle();
+  assert.equal(h.hasEnabledButton("送單"), false);
+  assert.match(h.text(), /操作結果待確認/);
+  assert.equal(confirms, 1);
+});
+
+test("a stale generation or older detail cannot release a persisted receipt", async () => {
+  const original: any = fixtureStage();
+  const recovered = withPersistedAttempt(original);
+  const later = { ...recovered, revision: recovered.revision + 1, digest: "e".repeat(64) };
+  const reads: ((value: unknown) => void)[] = [];
+  let confirms = 0;
+  const h = harness("DeskOrders", { async callTool(name) {
+    if (name === "omi_read_desk_staged") return { structuredContent: { result: [original] } };
+    if (name === "omi_read_desk_stage") return new Promise(resolve => reads.push(resolve));
+    if (name === "omi_read_desk_orders") throw Error("synthetic Native offline");
+    assert.equal(name, "omi_confirm_desk_staged"); confirms++;
+    throw Error("synthetic confirm response lost");
+  } }, undefined, { view: "staged" });
+  await h.settle(); h.click("送單");
+  h.find(node => typeof node.type === "function" && node.type.name === "SendOrderModal").props.confirm();
+  await h.settle(); assert.equal(reads.length, 1);
+  h.invalidate(); await h.settle(); assert.equal(reads.length, 2);
+  reads[0]({ structuredContent: recovered }); await h.settle();
+  assert.equal(h.hasEnabledButton("送單"), false, "late generation must be ignored");
+  reads[1]({ structuredContent: later }); await h.settle();
+  h.click("讀回"); await h.settle(); assert.equal(reads.length, 3);
+  reads[2]({ structuredContent: recovered }); await h.settle();
+  assert.equal(h.hasEnabledButton("送單"), false, "older than a current-generation read");
+  assert.match(h.text(), /操作結果待確認/);
+  assert.equal(confirms, 1);
+});
+
 for (const mode of ["claim", "partial-fill", "version", "digest", "stale-receipt", "malformed", "late-generation"]) test(`NOT_ATTEMPTED recovery keeps lock on ${mode}`, async () => {
   const original: any = fixtureStage({ symbol: "3481", action: "Sell", condition: "SHORT_SELLING", lot: "Common" });
   let current = original, resolve!: (value: unknown) => void;
@@ -724,4 +837,53 @@ test("research stage releases busy after 422, 5xx, transport and unknown; recove
       h.click("加入待送單"); await h.settle(); assert.equal(stageCalls, 1, "same version navigates to its existing stage");
     }
   }
+});
+
+test("a preflight refusal is visible on the local card without opening diagnostics or offering another send", async () => {
+  const f = returned2409("REJECTED", "SUBMISSION_REJECTED");
+  const code = "CASH_EXIT_CAPACITY_CHANGED_NOT_SENT";
+  const refusal = { submit_stage: "NOT_SENT", submit_error: code, broker_attempts_max: 0,
+    submit_capacity_block: { reason: "POSITION_UNVERIFIED", requested_shares: 1000, private_detail: "fixture-secret" } };
+  Object.assign(f.row.manual_stage.submission.receipt.execution, refusal);
+  Object.assign(f.review.execution, refusal);
+  const calls: string[] = [];
+  const h = harness("DeskOrders", { async callTool(name) {
+    calls.push(name);
+    if (name === "omi_read_desk_staged") return { structuredContent: { result: [f.row] } };
+    assert.equal(name, "omi_read_desk_orders"); return { structuredContent: f.data };
+  } });
+  await h.settle();
+  const card = h.find(node => node.props["aria-label"] === "2409 本地掛單");
+  assert.match(h.text(card), /未送出.*未呼叫券商送單.*CASH_EXIT_CAPACITY_CHANGED_NOT_SENT.*無法核實持倉/);
+  assert.doesNotMatch(h.text(card), /剩餘待回報|撤銷剩餘委託|fixture-secret/);
+  assert.ok(h.find(node => node.type === "p" && node.props.role === "status" && h.text(node).includes(code)));
+  assert.equal(h.hasEnabledButton("送單"), false);
+  assert.ok(calls.every(name => name.startsWith("omi_read_")));
+});
+
+test("staged confirmation keeps the pinned refusal visible after readback and never resubmits", async () => {
+  const f = returned2409("REJECTED", "SUBMISSION_REJECTED");
+  const refusal = { submit_stage: "NOT_SENT", submit_error: "CASH_EXIT_CAPACITY_CHANGED_NOT_SENT", broker_attempts_max: 0,
+    submit_capacity_block: { reason: "BROKER_LOT_CAPACITY_UNAVAILABLE", lot: "Common", requested_shares: 1000, lot_limit_shares: 0 } };
+  Object.assign(f.row.manual_stage.submission.receipt.execution, refusal);
+  Object.assign(f.review.execution, refusal);
+  const calls: string[] = [];
+  const h = harness("DeskOrders", { async callTool(name, args) {
+    calls.push(name);
+    if (name === "omi_read_desk_staged") return { structuredContent: { result: [f.original] } };
+    if (name === "omi_read_desk_stage") return { structuredContent: f.row };
+    if (name === "omi_read_desk_orders") return { structuredContent: f.data };
+    assert.equal(name, "omi_confirm_desk_staged");
+    assert.deepEqual(args, { id: f.original.id, expected_revision: f.original.revision, expected_digest: f.original.digest });
+    return { structuredContent: f.row };
+  } }, undefined, { view: "staged" });
+  await h.settle();
+  h.click("送單");
+  const modal = h.find(node => node.type.name === "SendOrderModal");
+  modal.props.confirm(); modal.props.confirm();
+  await h.settle(); await h.settle();
+  assert.match(h.text(), /當日委託結果.*未送出.*整股 1 張（1,000 股）.*未呼叫券商送單.*該單位上限 0 股/);
+  assert.equal(h.hasEnabledButton("送單"), false);
+  assert.ok(calls.includes("omi_read_desk_stage"));
+  assert.deepEqual(calls.filter(name => !name.startsWith("omi_read_")), ["omi_confirm_desk_staged"]);
 });

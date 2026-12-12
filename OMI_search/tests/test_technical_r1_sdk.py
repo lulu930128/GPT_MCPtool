@@ -49,7 +49,20 @@ class TechnicalR1SdkTests(unittest.TestCase):
         for name in ['technical.indicators','technical.structure']:
             self.assertEqual(actual[name],expected[name])
         with patch.object(server,'_api_request',side_effect=TimeoutError):
-            self.assertEqual(server._tools_for_client(),server.PUBLIC_TOOLS)
+            fallback = server._tools_for_client()
+        # Discovery records both schema failures. Keep comparing every tool,
+        # including visibility and the complete generated input schemas.
+        from copy import deepcopy
+        expected_tools = deepcopy(server.PUBLIC_TOOLS)
+        for tool in expected_tools:
+            key = server.RESEARCH_BODY_SCHEMAS.get(tool["name"])
+            if key:
+                tool.setdefault("_meta", {})["omi/schema"] = {
+                    "origin": "adapter_envelope", "backendSchema": key, "fallbackReason": "TimeoutError",
+                }
+            elif "fallbackReason" in tool.get("_meta", {}).get("omi/schema", {}):
+                tool["_meta"]["omi/schema"]["fallbackReason"] = "TimeoutError"
+        self.assertEqual(fallback, expected_tools)
         research=next(t for t in tools if t['name']=='omi_read_tw_stock_research')
         self.assertIn('technical',research['inputSchema']['properties']['projection']['pattern'])
         self.assertIn('not an omi.ask shortcut',research['description'])

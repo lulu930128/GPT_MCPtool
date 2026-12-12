@@ -50,7 +50,15 @@ SERVER_INSTRUCTIONS = (
     "The adapter maps MCP fields to POST /api/ai/ask, fixes "
     "allow_llm=false and allow_write=false, and returns the unchanged "
     "omi.decision.v4 envelope. OMI backend owns all market and answer "
-    "judgment. For CURRENT Taiwan preopen single-stock quote questions "
+    "judgment. OMI intentionally combines bounded background collection, cached "
+    "evidence and on-demand acquisition; full-market real-time coverage is not "
+    "guaranteed. Missing, stale or partial cached evidence can be normal and "
+    "is not by itself a provider or backend failure. For current instrument "
+    "research, request authorized bounded on-demand acquisition when needed; "
+    "use require_live when fresh live evidence is essential, and verify the "
+    "resulting timestamps, coverage, usability and refresh reconciliation. "
+    "Do not diagnose a system failure from a cache miss alone. "
+    "For CURRENT Taiwan preopen single-stock quote questions "
     "(盤前/試撮/試搓), callers should explicitly select quote.auction as primary: "
     'selection={"include":["quote.auction"],"optional":["quote.snapshot",'
     '"quote.order_book","data.freshness"]}. Preserve the original question. '
@@ -65,7 +73,7 @@ SERVER_INSTRUCTIONS = (
     "unfetched cache from provider unavailable or indicative match unavailable; "
     "a cache miss alone does not prove no market data. A follow-up refresh "
     "requires the same live intent, user authorization and policy permission. "
-    "Use daily.ohlcv for official daily bars and quote.snapshot for intraday observations. After job completion reread evidence using the cache-only resume template. For the Taiwan "
+    "Use daily.ohlcv for official daily bars and quote.snapshot for intraday observations. After job completion reread cache-only using resume. If resume is null, use the original job.resume or original target, date and interval identified by resume_requirements. For the Taiwan "
     "dashboard, call omi_read_tw_market_dashboard before "
     "omi_open_tw_market_dashboard. For a new workspace use omi_open_tw_workspace_v4, which opens "
     "an immediate shell with optional initial selection and independent cache-only panes. "
@@ -239,8 +247,8 @@ def _fallback_refresh_status_source() -> dict[str, Any]:
         "title": "Read OMI Refresh Status",
         "description": (
             "Read one redacted ai.tool_refresh background job. Operation "
-            "completion never implies fresh evidence; completed jobs return a "
-            "cache-only omi_ask resume template."
+            "completion requires a cache-only evidence reread. If resume is null, use "
+            "the original caller's job.resume or original target and resume_requirements."
         ),
         "input_schema": {
             "type": "object",
@@ -290,7 +298,13 @@ def _adapter_ask_schema(source_schema: Any) -> dict[str, Any]:
         "description": (
             "Explicitly allow the trusted OMI backend to attempt bounded external "
             "refresh only when a live update is intended and user authorization and "
-            "policy permit. For CURRENT Taiwan preopen single-stock quotes, select "
+            "policy permit. Full-market real-time coverage is intentionally not "
+            "guaranteed; missing, stale or partial cache data can be expected. "
+            "For current instrument research, explicitly enable this flag with "
+            "a bounded budget when acquisition is needed; use require_live when "
+            "fresh live evidence is essential. Verify refreshed evidence and "
+            "execution.refresh_reconciliation before using it or diagnosing failure. "
+            "For CURRENT Taiwan preopen single-stock quotes, select "
             "quote.auction as primary (selection.include); optionally add "
             "quote.snapshot, quote.order_book, data.freshness (selection.optional). "
             "Use realtime_policy=prefer_live, literal boolean true and a bounded "
@@ -756,6 +770,8 @@ def _build_runtime_tools() -> list[dict[str, Any]]:
 
 
 CANDIDATE_BASE_PATH = "/api/research/conditional-candidates"
+TRADE_PLAN_PATH = "/trade-plans"
+TRADE_PLAN_PIN_FIELDS = ("request_id", "expected_revision", "expected_digest")
 # Fixed routes only. Backend/Native own validation, journal and broker facts.
 CANDIDATE_ROUTES = {
     "omi_list_candidates": ("GET", "", ("after", "limit")),
@@ -784,13 +800,45 @@ CANDIDATE_ROUTES = {
     "omi_read_desk_order": ("GET", "/desk/executions/{id}", ("market",)),
     "omi_cancel_desk_order": ("POST", "/desk/executions/{id}/cancel-order", ("market",)),
     "omi_revise_order_protection": ("POST", "/desk/executions/{id}/protection", ("market", "rules", "request_id", "expected_revision")),
+    "omi_list_trade_plans": ("GET", TRADE_PLAN_PATH, ()),
+    "omi_read_trade_plan": ("GET", TRADE_PLAN_PATH + "/{id}", ()),
+    "omi_create_trade_plan": ("POST", TRADE_PLAN_PATH, ("plan",)),
+    "omi_revise_trade_plan": ("POST", TRADE_PLAN_PATH + "/{id}/revise", (*TRADE_PLAN_PIN_FIELDS, "plan", "reason")),
+    "omi_revise_trade_plan_draft": ("POST", TRADE_PLAN_PATH + "/{id}/revise-draft", (*TRADE_PLAN_PIN_FIELDS, "plan", "reason")),
+    "omi_revise_order_protection_draft": ("POST", "/desk/executions/{id}/protection-draft", ("market", "rules", "request_id", "expected_revision")),
+    "omi_arm_trade_plan": ("POST", TRADE_PLAN_PATH + "/{id}/arm", TRADE_PLAN_PIN_FIELDS),
+    "omi_pause_trade_plan": ("POST", TRADE_PLAN_PATH + "/{id}/pause", TRADE_PLAN_PIN_FIELDS),
+    "omi_resume_trade_plan": ("POST", TRADE_PLAN_PATH + "/{id}/resume", TRADE_PLAN_PIN_FIELDS),
+    "omi_cancel_trade_plan": ("POST", TRADE_PLAN_PATH + "/{id}/cancel", TRADE_PLAN_PIN_FIELDS),
+    "omi_delete_trade_plan": ("POST", TRADE_PLAN_PATH + "/{id}/delete", TRADE_PLAN_PIN_FIELDS),
+    "omi_enable_protection_trade_plan": ("POST", TRADE_PLAN_PATH + "/{id}/enable-protection", TRADE_PLAN_PIN_FIELDS),
+    "omi_disable_protection_trade_plan": ("POST", TRADE_PLAN_PATH + "/{id}/disable-protection", TRADE_PLAN_PIN_FIELDS),
 }
 
 
+# New writes default to App-only. Visibility relies on the Host enforcing the
+# Apps boundary. The two draft routes have narrower Native semantics for all callers.
+DRAFT_READBACK = {
+    "omi_revise_trade_plan_draft": "omi_read_trade_plan",
+    "omi_revise_order_protection_draft": "omi_read_desk_order",
+}
+MODEL_CANDIDATE_WRITES = frozenset({
+    "omi_create_candidate", "omi_revise_candidate", "omi_pause_candidate",
+    "omi_resume_candidate", "omi_cancel_candidate", "omi_revise_candidate_pending",
+    "omi_cancel_candidate_pending", "omi_prepare_candidate_pending", "omi_create_desk_draft",
+    "omi_cancel_desk_order", "omi_create_trade_plan", "omi_pause_trade_plan",
+    "omi_cancel_trade_plan", "omi_delete_trade_plan", "omi_disable_protection_trade_plan",
+    *DRAFT_READBACK,
+})
+
 BROKER_TOOLS = {
+    "omi_revise_trade_plan_draft", "omi_revise_order_protection_draft",
     "omi_approve_candidate_pending", "omi_confirm_desk_staged", "omi_confirm_desk_review",
     "omi_read_desk_orders", "omi_read_desk_order", "omi_read_desk_inventory", "omi_read_desk_fills",
     "omi_read_desk_status", "omi_cancel_desk_order", "omi_revise_order_protection",
+    "omi_list_trade_plans", "omi_read_trade_plan", "omi_create_trade_plan", "omi_revise_trade_plan",
+    "omi_arm_trade_plan", "omi_pause_trade_plan", "omi_resume_trade_plan", "omi_cancel_trade_plan", "omi_delete_trade_plan",
+    "omi_enable_protection_trade_plan", "omi_disable_protection_trade_plan",
 }
 
 
@@ -819,8 +867,21 @@ CANDIDATE_DESCRIPTIONS = {
     "omi_read_desk_status": "Read Native desk readiness and reported availability.",
     "omi_confirm_desk_review": "The single Orders confirmation may submit this Native review ID with its exact revision and digest.",
     "omi_read_desk_order": "Read one broker execution by its original market and ID, including cancellation readback.",
-    "omi_cancel_desk_order": "Request broker cancellation once for the exact market and execution ID. Read omi_read_desk_order for the broker outcome.",
+    "omi_cancel_desk_order": "Request broker cancellation once for the exact market and execution ID. Read omi_read_desk_order for the broker outcome. Cancellation leaves plan authorization intact. An active plan may place a replacement. Check the parent plan separately.",
+    "omi_revise_trade_plan_draft": "Revise only an unauthorized DRAFT with its exact revision, digest, request ID, full plan and reason. Requires Native draft support. Read the original plan and request receipt.",
+    "omi_revise_order_protection_draft": "Edit inactive protection only. Supply complete rules with enabled=false, market, execution ID, request ID and strategy revision. Requires Native draft support. Read the original execution. Never fall back to full revision.",
     "omi_revise_order_protection": "Replace protection rules for one execution using its market, request ID and observed revision. Read back that execution.",
+    "omi_list_trade_plans": "Read Taiwan broker-authoritative positions, fixed-limit plans and their reported protection status, including history.",
+    "omi_read_trade_plan": "Read a Taiwan trade plan and its broker execution evidence by its original plan ID.",
+    "omi_create_trade_plan": "Save an unauthorized Taiwan fixed-limit entry draft or a protection draft for an exact existing position ID. Retain the original plan ID for readback.",
+    "omi_revise_trade_plan": "Revise a Taiwan trade plan using its exact revision and digest and a reason.",
+    "omi_arm_trade_plan": "Authorize the exact plan revision only from the single explicit user confirmation in the App.",
+    "omi_pause_trade_plan": "Pause new entry for this plan. Read back the remaining entry orders and existing protection.",
+    "omi_resume_trade_plan": "Resume this exact plan within its existing validity period.",
+    "omi_cancel_trade_plan": "Stop entry for the specified plan. Read back remaining entry orders and existing protection.",
+    "omi_delete_trade_plan": "Archive the exact plan while preserving trade history and filled-position protection.",
+    "omi_enable_protection_trade_plan": "Enable protection for this exact authorized plan. Read back protection readiness and broker orders separately.",
+    "omi_disable_protection_trade_plan": "Disable protection for this exact authorized plan. Read back outstanding protection order results.",
 }
 
 
@@ -829,6 +890,8 @@ def _build_candidate_tools() -> list[dict[str, Any]]:
         "market": {"type": "string", "enum": ["TW", "US"]},
         "rules": {"type": "object", "description": "Complete per-order protection rules returned by Backend; changes apply to this execution only."},
         "request_id": {"type": "string", "minLength": 1},
+        "plan": {"type": "object", "description": "Complete Backend Trade Plan Spec. Native owns validation and the default validity period."},
+        "reason": {"type": "string", "minLength": 1},
         "id": {"type": "string", "minLength": 1},
         "after": {"type": "string"},
         "limit": {"type": "integer", "minimum": 1, "maximum": 100},
@@ -850,29 +913,41 @@ def _build_candidate_tools() -> list[dict[str, Any]]:
     tools = []
     for name, (method, suffix, body_fields) in CANDIDATE_ROUTES.items():
         names = (["id"] if "{id}" in suffix else []) + list(body_fields)
+        properties = {key: deepcopy(fields[key]) for key in names}
+        if name == "omi_revise_order_protection_draft":
+            properties["rules"].update(properties={"enabled": {"type": "boolean", "const": False}}, required=["enabled"])
+        visibility = ["model", "app"] if name in MODEL_CANDIDATE_WRITES else ["app"]
         tools.append({
             "name": name,
             "description": CANDIDATE_DESCRIPTIONS[name] + (
                 " UNKNOWN requires original-identity readback. Never resend." if method != "GET" else ""
             ),
             "inputSchema": {
-                "type": "object", "properties": {key: deepcopy(fields[key]) for key in names},
+                "type": "object", "properties": properties,
                 "required": [key for key in names if key != "owner_id" and not (name == "omi_create_desk_draft" and key in {"market", "protection", "settlement_mode"})] if method == "POST" or "{id}" in suffix else [],
                 "additionalProperties": False,
             },
             "annotations": {
                 "readOnlyHint": method == "GET", "destructiveHint": method != "GET" and name not in {
-                    "omi_create_candidate", "omi_create_desk_draft", "omi_prepare_candidate_pending",
+                    "omi_create_candidate", "omi_create_desk_draft", "omi_prepare_candidate_pending", "omi_create_trade_plan",
                 },
                 "idempotentHint": method == "GET", "openWorldHint": name in BROKER_TOOLS,
             },
-            **({"_meta": {"ui": {"visibility": ["app"]}}} if method != "GET" else {}),
+            **({"_meta": {"ui": {"visibility": visibility}}} if method != "GET" else {}),
         })
     return tools
 
 
-RESEARCH_BASE_PATH = "/api/research/trade-proposals/ai"
+RESEARCH_JOURNAL_PATH = "/api/research/trade-proposals"
+RESEARCH_BASE_PATH = RESEARCH_JOURNAL_PATH + "/ai"
+FIXED_ROSTER_PATH = "/api/settings/observation-screening/fixed-stocks"
+FIXED_ROSTER_UPDATE = "omi_update_fixed_research_roster"
 RESEARCH_ROUTES = {
+    "omi_read_fixed_research_roster": ("GET", FIXED_ROSTER_PATH, ("market", "basis")),
+    FIXED_ROSTER_UPDATE: ("PUT", FIXED_ROSTER_PATH, ("stocks", "expected_revision")),
+    "omi_list_fixed_research_groups": ("GET", RESEARCH_JOURNAL_PATH + "?view=stock_grouped_summary&watchlist=fixed&market=TW",
+        ("origin", "direction", "screening_family", "research_category", "event_subtype", "latest_events", "as_of", "limit", "offset")),
+    "omi_read_fixed_postclose": ("GET", RESEARCH_JOURNAL_PATH + "/fixed-postclose", ("market", "basis", "stock_id", "limit", "offset")),
     "omi_read_research_schema": ("GET", "/schema", ()),
     "omi_list_research_proposals": ("GET", "", ("market", "origin", "direction", "limit", "offset", "view", "screening_family", "research_category", "event_subtype", "latest_events")),
     "omi_read_research_proposal": ("GET", "/{id}", ()),
@@ -888,9 +963,18 @@ RESEARCH_ROUTES = {
 
 
 RESEARCH_DESCRIPTIONS = {
+    FIXED_ROSTER_UPDATE: (
+        "Replace the entire ordered TW (default) or US fixed research roster. First call omi_read_fixed_research_roster for the same market. "
+        "Pass its revision as expected_revision and all desired stocks, including disabled members. "
+        "Append a member to add, omit one to remove, or set enabled to toggle. An empty list removes all members. "
+        "On conflict, service unavailable or uncertain outcome, read the fixed roster again and compare; do not resend automatically."
+    ),
+    "omi_read_fixed_research_roster": "Read the TW (default) or US fixed post-close research roster as of the optional basis date (我的自選股), including revision, member order and enabled state. For industry watchlists use omi_read_tw_workspace_watchlist.",
+    "omi_list_fixed_research_groups": "Read saved journal scenarios grouped by currently enabled Taiwan fixed research stocks, including empty groups. Limit/offset page stocks. Omit latest_events to include saved history. as_of pins journal evidence; membership stays current. Read a scenario creation_id with omi_read_research_proposal, read_scope=journal.",
+    "omi_read_fixed_postclose": "Read TW (default) or US fixed post-close research: omit basis and stock_id for the latest recorded session, give basis for a day, stock_id alone for cross-session history, or both for the complete saved report in structuredContent. NO_SETUP can still have research.",
     "omi_read_research_schema": "Read the Backend request schemas for creation, nomination, revision, classification and unsent staging.",
     "omi_list_research_proposals": "List Backend research summaries by market, origin and screening filters. Read a proposal ID for full evidence.",
-    "omi_read_research_proposal": "Read one research proposal with its evidence, strategy and current revision ID.",
+    "omi_read_research_proposal": "Read one research proposal. structuredContent contains the complete Backend detail, evidence and strategy. Text contains the proposal identity and revision summary. Default scope is the AI journal. For a grouped scenario including USER_NOMINATION, pass read_scope=journal for the same read-only detail as the research page. Pass the grouped as_of as decision_at to keep that evidence cutoff.",
     "omi_read_research_revisions": "Read the revision history of one research proposal.",
     "omi_create_research_proposal": "Create a research proposal with market, symbol, evidence, strategy and costs. The AI route accepts AI_NOMINATION or OMI_SCREEN workflow origin.",
     "omi_nominate_research_stocks": "Request Backend research nominations for the supplied market, symbols and trade date. Inspect per-symbol outcomes.",
@@ -906,6 +990,9 @@ def _build_research_tools():
     fields = {
         "view": {"type": "string", "enum": ["summary", "full"], "description": "Backend defaults to versioned list summaries. Use full for frozen evidence or read one proposal by ID. Summary is not execution evidence."},
         "id": {"type": "string", "minLength": 1},
+        "as_of": {"type": "string", "format": "date-time", "description": "Journal cutoff including timezone, for example the as_of returned by the previous page."},
+        "basis": {"type": "string", "format": "date", "description": "Research session date (YYYY-MM-DD)."},
+        "stock_id": {"type": "string", "pattern": "^(?:[0-9]{4}|[A-Z][A-Z0-9.$-]{0,31})$"},
         "market": {"type": "string", "enum": ["TW", "US"]},
         "origin": {"type": "string", "enum": ["AI_NOMINATION", "OMI_SCREEN"]},
         "direction": {"type": "string", "enum": ["long", "short", "neutral"]},
@@ -915,6 +1002,11 @@ def _build_research_tools():
         "latest_events": {"type": "boolean"},
         "limit": {"type": "integer", "minimum": 1, "maximum": 100},
         "offset": {"type": "integer", "minimum": 0},
+        "expected_revision": {"type": "string", "minLength": 64, "maxLength": 64},
+        "stocks": {"type": "array", "items": {"type": "object", "required": ["stock_id"],
+            "properties": {"stock_id": {"type": "string", "pattern": "^(?:[0-9]{4}|[A-Z][A-Z0-9.$-]{0,31})$"},
+                           "enabled": {"type": "boolean", "default": True}},
+            "additionalProperties": False}},
         "expected_revision_id": {"type": "string", "minLength": 1},
         "data": {"type": "object", "description": "Use the corresponding request body from omi_read_research_schema."},
     }
@@ -922,20 +1014,32 @@ def _build_research_tools():
     for name, (method, suffix, body_fields) in RESEARCH_ROUTES.items():
         names = (["id"] if "{id}" in suffix else []) + list(body_fields)
         properties = {k: deepcopy(fields[k]) for k in names}
-        if name == "omi_list_research_proposals":
+        if name == FIXED_ROSTER_UPDATE:
+            properties["market"] = deepcopy(fields["market"])
+        if name in {"omi_list_research_proposals", "omi_list_fixed_research_groups"}:
             properties["origin"]["enum"].append("PROGRAM_NOMINATION")
+        if name == "omi_list_fixed_research_groups":
+            properties["origin"]["enum"].append("USER_NOMINATION")
+        if name == "omi_read_research_proposal":
+            properties["read_scope"] = {"type": "string", "enum": ["ai", "journal"]}
+            properties["decision_at"] = {"type": "string", "format": "date-time",
+                "description": "Only with read_scope=journal. Pass the as_of from the grouped page, including timezone."}
         result.append({"name": name, "description": RESEARCH_DESCRIPTIONS[name] + (
             " Read back the Backend journal after UNKNOWN. Never resend or submit a broker order."
-            if method != "GET" else ""
+            if method != "GET" and name != FIXED_ROSTER_UPDATE else ""
         ),
             "inputSchema": {"type": "object", "properties": properties,
                 "required": names if method != "GET" or "{id}" in suffix else [], "additionalProperties": False},
             "annotations": {"readOnlyHint": method == "GET", "destructiveHint": name in {
                 "omi_delete_research_proposal", "omi_move_research_proposal", "omi_revise_research_order",
-                "omi_revise_research_proposal",
+                "omi_revise_research_proposal", FIXED_ROSTER_UPDATE,
             },
-                "idempotentHint": method == "GET", "openWorldHint": False}})
+                "idempotentHint": method == "GET" or name == FIXED_ROSTER_UPDATE, "openWorldHint": False}})
     return result
+
+
+def _research_route_path(path):
+    return path if path.startswith("/api/") else RESEARCH_BASE_PATH + path
 
 
 def _call_research_tool(name, arguments):
@@ -943,15 +1047,42 @@ def _call_research_tool(name, arguments):
     schema = next(t["inputSchema"] for t in _build_research_tools() if t["name"] == name)
     if arguments.keys() - schema["properties"].keys() or set(schema["required"]) - arguments.keys():
         raise ValueError("Unexpected or missing Research arguments")
-    path = RESEARCH_BASE_PATH + suffix.replace("{id}", quote(arguments.get("id", ""), safe=""))
+    path = _research_route_path(suffix)
     body = {k: arguments[k] for k in fields if k in arguments}
+    if name == FIXED_ROSTER_UPDATE and "market" in arguments:
+        path += "?" + urlencode({"market": arguments["market"]})
+        if arguments["market"] == "US":
+            body["market"] = "US"  # A legacy TW-only Backend rejects this field even on an empty roster.
+    if name == "omi_read_research_proposal":
+        scope = arguments.get("read_scope", "ai")
+        if scope not in ("ai", "journal"):
+            raise ValueError("Unknown research read scope")
+        if scope == "journal":
+            path = RESEARCH_JOURNAL_PATH + "/{id}"
+        if "decision_at" in arguments:
+            if scope != "journal":
+                raise ValueError("decision_at requires read_scope=journal")
+            body["decision_at"] = arguments["decision_at"]
+    path = path.replace("{id}", quote(arguments.get("id", ""), safe=""))
     if "data" in body:
         if not isinstance(body["data"], dict):
             raise ValueError("Research data must be an object")
         body = body["data"]
     if method == "GET":
-        return _api_request(method, path + ("?" + urlencode(body) if body else ""))
-    return _api_request(method, path, payload=body)
+        if body:
+            path += ("&" if "?" in path else "?") + urlencode(body)
+        response = _api_request(method, path)
+    else:
+        response = _api_request(method, path, payload=body)
+    if arguments.get("market") == "US" and name in {
+            FIXED_ROSTER_UPDATE, "omi_read_fixed_research_roster", "omi_read_fixed_postclose"}:
+        if not isinstance(response, dict) or response.get("market") != "US":
+            raise RuntimeError("Backend did not confirm US fixed research market.")
+    if name == FIXED_ROSTER_UPDATE and not (isinstance(response, dict) and
+            isinstance(response.get("revision"), str) and len(response["revision"]) == 64 and
+            isinstance(response.get("stocks"), list)):
+        raise RuntimeError("Fixed roster update returned no verifiable roster receipt.")
+    return response
 
 
 def _call_candidate_tool(name: str, arguments: dict[str, Any]) -> Any:
@@ -960,9 +1091,9 @@ def _call_candidate_tool(name: str, arguments: dict[str, Any]) -> Any:
     if arguments.keys() - schema["properties"].keys() or set(schema["required"]) - arguments.keys():
         raise ValueError("Unexpected or missing Candidate arguments")
     for key, value in arguments.items():
-        if key in {"id", "owner_id", "after"} and not isinstance(value, str):
+        if key in {"id", "owner_id", "after", "reason"} and not isinstance(value, str):
             raise ValueError(f"{key} must be a string")
-        if key in {"id", "owner_id"} and not value:
+        if key in {"id", "owner_id", "reason"} and not value:
             raise ValueError(f"{key} must not be empty")
         if key in {"expected_revision", "quantity", "quantity_shares", "limit"} and (type(value) is not int or value <= 0):
             raise ValueError(f"{key} must be a positive integer")
@@ -983,14 +1114,25 @@ def _call_candidate_tool(name: str, arguments: dict[str, Any]) -> Any:
             raise ValueError(f"{key} must be a nonempty string")
         if key in {"action", "condition", "lot"} and value not in schema["properties"][key]["enum"]:
             raise ValueError(f"Unexpected {key}")
-        if key == "raw" and not isinstance(value, dict):
-            raise ValueError("raw must be an object")
+        if key in {"raw", "plan"} and not isinstance(value, dict):
+            raise ValueError(f"{key} must be an object")
         if key == "price" and (type(value) not in {str, int, float} or value == ""):
             raise ValueError("price must be a number or decimal string")
+    # ASGI decodes escaped slashes before routing. Keep model writes on one fixed route.
+    if name in MODEL_CANDIDATE_WRITES and "id" in arguments:
+        identity = arguments["id"]
+        if identity in {".", ".."} or re.search(r"[/\\%\x00-\x1f]", identity):
+            raise ValueError("id must be a single path segment")
+    if name == "omi_revise_order_protection_draft":
+        rules = arguments["rules"]
+        if not isinstance(rules, dict) or rules.get("enabled") is not False:
+            raise ValueError("Draft protection requires enabled=false")
     path = CANDIDATE_BASE_PATH + suffix.replace("{id}", quote(arguments.get("id", ""), safe=""))
     body = {key: arguments[key] for key in fields if key in arguments}
     if name == "omi_create_candidate":
         body["owner_id"] = "MCP"
+    if name == "omi_create_trade_plan":
+        body = body["plan"]
     if method == "GET":
         if body:
             path += "?" + urlencode(body)
@@ -1037,9 +1179,21 @@ def _decision_tools(ask_source, origin, fallback_reason):
         "name": "omi_ask",
         "title": str(ask_source.get("title") or "Ask OMI"),
         "description": (
-            "Use for market questions, explicit capability selection and authorized bounded refresh. Return the "
-            "unchanged omi.decision.v4 envelope. OMI backend owns target resolution, "
-            "question understanding, freshness, refresh policy, evidence, and answers."
+            "Use for market questions, explicit capability selection and authorized bounded refresh. "
+            "OMI combines bounded background collection, cached evidence and on-demand acquisition. "
+            "Full-market real-time coverage is intentionally not guaranteed; missing, stale or partial "
+            "cached evidence can be normal and does not by itself indicate a system failure. "
+            "For current instrument research requiring fresher or more complete evidence, explicitly "
+            "enable refresh_if_missing=true and a bounded tool_budget when authorized and permitted. "
+            "Use prefer_live for ordinary live requests and require_live when fresh live evidence "
+            "is essential. If prefer_live returns insufficient cached evidence, reassess the live "
+            "requirement and use authorized on-demand acquisition before diagnosing failure. "
+            "Keep cache-only and no-refresh requests within their stated scope. Verify as-of, "
+            "session, coverage, freshness, decision_usable and execution.refresh_reconciliation; "
+            "refresh completion alone does not establish usable evidence. Distinguish expected cache "
+            "limitations from acquisition, provider or backend failures. Return the unchanged "
+            "omi.decision.v4 envelope. OMI backend owns target resolution, question understanding, "
+            "freshness, refresh policy, evidence, and answers."
         ),
         "inputSchema": ask_schema,
     }
@@ -1214,10 +1368,10 @@ def _sanitize_json_value(value: Any) -> Any:
     return value
 
 
-def _tool_result(value: Any, *, is_error: bool = False) -> dict[str, Any]:
+def _tool_result(value: Any, *, is_error: bool = False, text_projection: dict | None = None) -> dict[str, Any]:
     safe_value = _sanitize_json_value(value)
     text_value = json.dumps(
-        safe_value,
+        safe_value if text_projection is None else _sanitize_json_value(text_projection),
         ensure_ascii=False,
         default=_json_default,
         allow_nan=False,
@@ -1939,8 +2093,8 @@ def public_inventory(tools):
     """Describe each advertised binding and the retained unlisted alias."""
     routes = {name: ("POST", ASK_PATH, "ask_projection") for name in ("omi_ask", *ASK_SHORTCUTS)}
     routes["omi_read_refresh_status"] = ("GET", REFRESH_STATUS_PATH, "adapter_status_compatibility")
-    for group, base in ((CANDIDATE_ROUTES, CANDIDATE_BASE_PATH), (RESEARCH_ROUTES, RESEARCH_BASE_PATH)):
-        routes.update({name: (method, base + path, "adapter_envelope") for name, (method, path, _) in group.items()})
+    routes.update({name: (method, CANDIDATE_BASE_PATH + path, "adapter_envelope") for name, (method, path, _) in CANDIDATE_ROUTES.items()})
+    routes.update({name: (method, _research_route_path(path), "adapter_envelope") for name, (method, path, _) in RESEARCH_ROUTES.items()})
     routes.update({name: ("GET", path, "adapter_input_generated_output") for name, path in DASHBOARD_GET_PATHS.items()})
     routes.update({name: (v["method"], v["path"], "generated_workspace_snapshot") for name, v in TW_WORKSPACE_ROUTES.items()})
     for name, action in (("omi_read_runtime_status", "Status"), ("omi_read_runtime_operation", "ReadOperation"),
@@ -1958,6 +2112,8 @@ def public_inventory(tools):
         rows.append(dict(name=name, method=method, route=route, listed=True, visibility=ui.get("visibility", ["model", "app"]),
                          annotations=tool["annotations"], schema=meta.get("omi/schema", {"origin": origin}),
                          compatibility=compatibility))
+        if name == "omi_read_research_proposal":
+            rows[-1]["routeByReadScope"] = {"ai": route, "journal": RESEARCH_JOURNAL_PATH + "/{id}"}
     for alias in LEGACY_TOOL_ALIASES:
         rows.append(dict(name=alias, method="POST", route=ASK_PATH, listed=False, visibility=[],
                          annotations=None, schema={"origin": "ask_compatibility"}, compatibility="call_only_alias"))
@@ -2010,9 +2166,27 @@ def _mcp_tool(tool: dict[str, Any], *, protocol_version: str) -> mcp_types.Tool:
     return mcp_types.Tool.model_validate(tool)
 
 
-def _mcp_tool_result(value: Any, *, is_error: bool = False) -> mcp_types.CallToolResult:
+def _research_detail_text(value: Any) -> dict | None:
+    if not isinstance(value, dict) or not isinstance(value.get("proposal"), dict):
+        return None
+    proposal = value["proposal"]
+    summary = {k: proposal[k] for k in ("creation_id", "revision_id", "symbol", "market", "evidence_hash") if k in proposal}
+    for section, fields in (
+        ("strategy", ("version", "direction", "mode", "paper_eligibility")),
+        ("evidence", ("as_of_trade_date", "cutoff", "price_basis")),
+    ):
+        if isinstance(proposal.get(section), dict):
+            summary[section] = {k: proposal[section][k] for k in fields if k in proposal[section]}
+    return {
+        **{k: value[k] for k in ("status", "workflow_origin", "valid_from_date", "valid_until_date") if k in value},
+        "proposal": summary,
+        "full_detail_location": "structuredContent",
+    }
+
+
+def _mcp_tool_result(value: Any, *, is_error: bool = False, text_projection: dict | None = None) -> mcp_types.CallToolResult:
     return mcp_types.CallToolResult.model_validate(
-        _tool_result(value, is_error=is_error)
+        _tool_result(value, is_error=is_error, text_projection=text_projection)
     )
 
 
@@ -2041,13 +2215,30 @@ async def _on_call_tool(
         payload = await anyio.to_thread.run_sync(
             lambda: _call_tool(name, arguments)
         )
-        return _mcp_tool_result(payload, is_error=False)
+        if name in DRAFT_READBACK and (not isinstance(payload, dict) or not payload):
+            raise RuntimeError("Missing draft revision readback")
+        # Research detail carries a frozen journal snapshot. Mirroring it to
+        # text as well can exceed the tunnel response limit.
+        text_projection = _research_detail_text(payload) if name == "omi_read_research_proposal" else None
+        if name in {"omi_list_fixed_research_groups", "omi_read_fixed_postclose"} and isinstance(payload, dict):
+            text_projection = {k: payload[k] for k in ("watchlist", "basis", "as_of", "limit", "offset", "has_more",
+                               "session_recorded", "execution_ready", "evidence_included") if k in payload}
+            text_projection["full_result_location"] = "structuredContent"
+        return _mcp_tool_result(payload, text_projection=text_projection)
     except RuntimeControlError as exc:
         return _mcp_tool_result(exc.payload, is_error=True)
     except BackendHTTPError as exc:
         payload = {"error": str(exc), "tool": name}
         if name in CANDIDATE_ROUTES or name in RESEARCH_ROUTES:
             payload.update(http_status=exc.status, backend_error=exc.backend_error)
+        if name in DRAFT_READBACK:
+            payload.update(readback_tool=DRAFT_READBACK[name], automatic_retry=False)
+            detail = exc.backend_error.get("detail") if isinstance(exc.backend_error, dict) else None
+            if exc.status >= 500 and not (isinstance(detail, dict) and
+                    detail.get("code") == "NATIVE_DRAFT_REVISIONS_UNAVAILABLE"):
+                payload["outcome"] = "UNKNOWN"
+        if name == FIXED_ROSTER_UPDATE:
+            payload.update(readback_tool="omi_read_fixed_research_roster", automatic_retry=False)
         if name == "omi_ask" or name in TW_WORKSPACE_ROUTES:
             body = exc.backend_error if isinstance(exc.backend_error, dict) else {}
             detail = body.get("error") or body.get("detail") or {}
@@ -2058,6 +2249,12 @@ async def _on_call_tool(
                 retryable=detail.get("retryable"), suggestion=detail.get("suggestion"))
         return _mcp_tool_result(payload, is_error=True)
     except Exception as exc:
+        if name in DRAFT_READBACK and not isinstance(exc, ValueError):
+            return _mcp_tool_result({"error": str(exc), "tool": name, "outcome": "UNKNOWN",
+                "readback_tool": DRAFT_READBACK[name], "automatic_retry": False}, is_error=True)
+        if name == FIXED_ROSTER_UPDATE and not isinstance(exc, ValueError):
+            return _mcp_tool_result({"error": str(exc), "tool": name, "outcome": "UNKNOWN",
+                "readback_tool": "omi_read_fixed_research_roster", "automatic_retry": False}, is_error=True)
         if name == "omi_ask" or name in TW_WORKSPACE_ROUTES:
             cause = exc.__cause__ or exc
             if isinstance(cause, (URLError, TimeoutError)):

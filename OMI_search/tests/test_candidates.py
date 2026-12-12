@@ -44,16 +44,39 @@ class CandidateToolsTests(unittest.TestCase):
             if method == "GET":
                 self.assertNotIn("_meta", item)
             else:
-                self.assertEqual(item["_meta"]["ui"]["visibility"], ["app"])
+                expected = ["model", "app"] if name in server.MODEL_CANDIDATE_WRITES else ["app"]
+                self.assertEqual(item["_meta"]["ui"]["visibility"], expected)
             self.assertNotIn("outputSchema", item)
             self.assertEqual(item["annotations"]["readOnlyHint"], method == "GET")
             self.assertEqual(item["annotations"]["destructiveHint"], method != "GET" and name not in {
-                "omi_create_candidate", "omi_create_desk_draft", "omi_prepare_candidate_pending",
+                "omi_create_candidate", "omi_create_desk_draft", "omi_prepare_candidate_pending", "omi_create_trade_plan",
             })
             self.assertEqual(item["annotations"]["idempotentHint"], method == "GET")
             self.assertFalse(item["inputSchema"]["additionalProperties"])
         self.assertIn("omi_prepare_candidate_pending", tools)
         self.assertIn("omi_approve_candidate_pending", tools)
+
+    def test_draft_routes_are_fixed_and_never_retry_or_fall_back(self):
+        pin = {"id": "one", "request_id": "original", "expected_revision": 2}
+        for name, path, body in (
+            ("omi_revise_trade_plan_draft", "/trade-plans/one/revise-draft",
+             dict(pin, expected_digest="c" * 64, plan={"plan_id": "one"}, reason="change")),
+            ("omi_revise_order_protection_draft", "/desk/executions/one/protection-draft",
+             dict(pin, market="TW", rules={"enabled": False, "exit_limit_price": "90"})),
+        ):
+            with patch.object(server, "_api_request", side_effect=TimeoutError) as api:
+                with self.assertRaises(TimeoutError):
+                    server._call_tool(name, body)
+                api.assert_called_once_with("POST", BASE + path, payload={k: v for k, v in body.items() if k != "id"})
+            for override in ({"caller": "app"}, {"approved": True}, {"action": "arm"}, {"id": "../arm"},
+                             {"id": "x%2Fresume"}, {"id": ".."}, {"rules": {"enabled": True}},
+                             {"rules": {"enabled": 0}}, {"rules": {}}):
+                with patch.object(server, "_api_request") as api, self.assertRaises(ValueError):
+                    server._call_tool(name, {**body, **override})
+                api.assert_not_called()
+        with patch.object(server, "_api_request") as api, self.assertRaises(ValueError):
+            server._call_tool("omi_resume_candidate", {"id": "trade-plans/one", "expected_revision": 1})
+        api.assert_not_called()
 
     def test_fixed_routes_methods_and_bodies(self):
         cases = [

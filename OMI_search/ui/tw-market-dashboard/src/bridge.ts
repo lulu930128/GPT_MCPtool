@@ -4,6 +4,8 @@ const NATIVE_DESK_TOOLS = new Set([
   "omi_read_desk_order", "omi_cancel_desk_order", "omi_revise_order_protection",
   "omi_create_desk_draft",
   "omi_read_desk_orders",
+  "omi_read_desk_stage",
+  "omi_read_desk_staged",
   "omi_read_desk_status",
   "omi_read_desk_fills",
   "omi_read_desk_inventory",
@@ -11,6 +13,9 @@ const NATIVE_DESK_TOOLS = new Set([
   "omi_confirm_desk_staged",
   "omi_prepare_candidate_pending",
   "omi_approve_candidate_pending",
+  "omi_list_trade_plans", "omi_read_trade_plan", "omi_create_trade_plan", "omi_revise_trade_plan",
+  "omi_arm_trade_plan", "omi_pause_trade_plan", "omi_resume_trade_plan", "omi_cancel_trade_plan", "omi_delete_trade_plan",
+  "omi_enable_protection_trade_plan", "omi_disable_protection_trade_plan",
 ]);
 
 type PendingRequest = {

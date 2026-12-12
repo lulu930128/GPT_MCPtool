@@ -21,7 +21,7 @@ budget enforcement, and response shaping. The adapter must not duplicate or rein
 
 ## Public tools
 
-Run `.\.venv\Scripts\python.exe -B tool_inventory.py` from OMI_search for the complete native list and derived model/App visibility, HTTP/Launcher/render bindings, annotations, schema origins and call-only aliases. Candidate/Desk writes are App-only. Research tools manage Backend journal entries and unsent stages. Broker submission requires the existing single user confirmation. On UNKNOWN, read back the original identity.
+Run `.\.venv\Scripts\python.exe -B tool_inventory.py` from OMI_search for the complete native list and derived model/App visibility, HTTP/Launcher/render bindings, annotations, schema origins and call-only aliases. The [trading write matrix](#trading-writes) defines the fixed model and App routes. Research tools manage Backend journal entries and unsent stages. Broker submission requires the existing single user confirmation. On UNKNOWN, read back the original identity.
 
 Use `omi_ask` for market questions, freshness and bounded fill. A shortcut forwards to the same decision v4 endpoint. The full selection schema is advertised on `omi_ask`. Only boolean true in `refresh_if_missing` authorizes external fetching. After a completed job use the cache-only resume and inspect evidence and refresh reconciliation. Dashboard, chart and technical panes are cache-only.
 
@@ -192,6 +192,46 @@ Chart creation/removal depends only on symbol/timeframe identity or mount/unmoun
 backend MA changes use series refs/setData, preserving visible range. Latest/All are explicit
 range controls. Host fullscreen support and the legacy 20-second bridge timeout are retained.
 Workspace additionally offers the research candidate surface below. SYNTHETIC order rehearsal remains client-only and unchanged.
+
+## Trading writes
+
+All paths below are POST relative to `/api/research/conditional-candidates`. The 23 existing names and routes stay valid. Only the two restricted revisions are new. New writes default to App-only.
+
+| Tool | Relative path | Visibility |
+| --- | --- | --- |
+| `omi_create_candidate` | `(root)` | Model + App |
+| `omi_revise_candidate` | `/{id}/revisions` | Model + App |
+| `omi_pause_candidate` | `/{id}/pause` | Model + App |
+| `omi_resume_candidate` | `/{id}/resume` | Model + App |
+| `omi_cancel_candidate` | `/{id}/cancel` | Model + App |
+| `omi_revise_candidate_pending` | `/pending/{id}/revise` | Model + App |
+| `omi_cancel_candidate_pending` | `/pending/{id}/cancel` | Model + App |
+| `omi_prepare_candidate_pending` | `/pending/{id}/prepare` | Model + App |
+| `omi_approve_candidate_pending` | `/pending/{id}/approve` | App only (consent) |
+| `omi_create_desk_draft` | `/desk/draft` | Model + App |
+| `omi_confirm_desk_staged` | `/desk/staged/{id}/confirm` | App only (consent) |
+| `omi_confirm_desk_review` | `/desk/reviews/{id}/confirm` | App only (consent) |
+| `omi_cancel_desk_order` | `/desk/executions/{id}/cancel-order` | Model + App |
+| `omi_revise_order_protection` | `/desk/executions/{id}/protection` | App only (full revision) |
+| `omi_create_trade_plan` | `/trade-plans` | Model + App |
+| `omi_revise_trade_plan` | `/trade-plans/{id}/revise` | App only (full revision) |
+| `omi_revise_trade_plan_draft` | `/trade-plans/{id}/revise-draft` | Model + App (new, restricted) |
+| `omi_revise_order_protection_draft` | `/desk/executions/{id}/protection-draft` | Model + App (new, restricted) |
+| `omi_arm_trade_plan` | `/trade-plans/{id}/arm` | App only (consent) |
+| `omi_pause_trade_plan` | `/trade-plans/{id}/pause` | Model + App |
+| `omi_resume_trade_plan` | `/trade-plans/{id}/resume` | App only (consent) |
+| `omi_cancel_trade_plan` | `/trade-plans/{id}/cancel` | Model + App |
+| `omi_delete_trade_plan` | `/trade-plans/{id}/delete` | Model + App |
+| `omi_enable_protection_trade_plan` | `/trade-plans/{id}/enable-protection` | App only (consent) |
+| `omi_disable_protection_trade_plan` | `/trade-plans/{id}/disable-protection` | Model + App |
+
+The Host must enforce MCP Apps visibility and retain the single explicit App consent. Visibility metadata does not authenticate a raw MCP client. Never infer consent from request fields. Keep full revisions on their original App routes. The draft routes have fixed semantics even for an App caller.
+
+Both restricted routes require Native `omi.draft-revisions.v1`. An older owner yields HTTP 503 `NATIVE_DRAFT_REVISIONS_UNAVAILABLE` before dispatch. Never substitute the full action. Native checks current state under the Journal writer lock and reuses replay, pins and receipts without waking effects.
+
+* Plan drafts require an unauthorized DRAFT. Use the full spec, reason, original plan ID, request ID, revision and digest. Read the original plan and match the `revise` receipt and submitted fields. A later arm requires the new pin.
+* Order protection requires explicit `rules.enabled=false`, inactive existing rules and legacy effects, and no pending exit target or unresolved child. Use the exact market, execution ID, strategy revision and request ID. Read the original execution and match strategy revision, rules and source snapshot. Missing evidence stays UNKNOWN. Never retry automatically.
+* Cancelling one order can leave an authorized plan placing a replacement. Check both the broker result and parent plan. Pause, cancel and archive stop new entry while filled-position protection may remain active. Disabling protection leaves entry authorization unchanged. An applied control receipt alone proves no broker outcome.
 
 ## Research Candidate/Pending V1
 

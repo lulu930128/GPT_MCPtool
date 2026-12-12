@@ -4,6 +4,16 @@
 
 目前 application release 為 `1.2.0`；鎖定 `mcp==2.1.1`，並以 `uv.lock` 管理 runtime。`omi.decision.v4` 仍是獨立的 domain contract 版本。
 
+## 台股與美股固定自選研究
+
+下列名單讀寫與盤後報告工具支援 `market="US"`，省略市場沿用台股。美股名單 GET 可加 `basis` 讀生效當日的順序與啟停。美股單日逐股報告請同時傳 `basis`、`stock_id` 與 `market`，例如 `{"market":"US","basis":"2026-12-10","stock_id":"MCD"}`。回覆含 NO_SETUP 與缺資料原因。台股分組情境另由 `omi_list_fixed_research_groups` 提供。
+
+- `omi_read_fixed_research_roster` 讀取當前設定的 revision 與全部成員（含啟停），對應 `GET /api/settings/observation-screening/fixed-stocks`。產業分組仍由 `omi_read_tw_workspace_watchlist` 提供。
+- `omi_update_fixed_research_roster` 以一次 PUT 取代完整名單。先讀最新 revision 和 stocks，保留其他成員、順序與啟停狀態，以 expected_revision 和完整 stocks 提交。加入股票請附加一列；移除請省略該列；啟停請改 enabled。空陣列會清空名單。遇 409、503 或回應不明時，先以 `omi_read_fixed_research_roster` 核對實際內容；工具本身不重送。
+- `omi_list_fixed_research_groups` 對應研究頁 `GET /api/research/trade-proposals?view=stock_grouped_summary&watchlist=fixed&market=TW`。limit/offset 以啟用股票分頁。續頁可帶上頁 as_of 鎖定證據時間；名單始終來自當前設定。預設含已保存的歷史，保留空股票組及其原因。
+- `omi_read_fixed_postclose` 對應 `GET /api/research/trade-proposals/fixed-postclose`。不帶參數讀最近已保存交易日；basis 讀指定日，stock_id 讀跨日摘要，兩者並用讀該日該股完整 report。NO_SETUP 股票可有已保存研究。
+- grouped 與盤後報告的完整資料位於 structuredContent。以 grouped scenario 的 creation_id 呼叫 `omi_read_research_proposal` 並傳 `read_scope="journal"`，可經 Web 同一唯讀詳情路由讀取含 USER_NOMINATION 在內的研究；以 decision_at 傳入 grouped 的 as_of 即可保留清單證據時點。省略 read_scope 時仍走原 /ai/{id}，此路徑不接受 decision_at。原 /ai 清單與寫入權限維持原契約。
+
 ## 從 source 更新 adapter
 
 `control-center/update.json` 是 CC v2 使用的元件自有更新入口；舊 `component.json` 與舊 CC 的 schema 保持不變。`scripts/update-from-source.ps1` 提供 `Preview`、`Update`、`Recover`，只管理此 adapter 與 widget，不操作 OMI Backend、資料庫或市場來源。共用機械性 hash、immutable JSON 與有界 process capture 來自 `../project_reading/scripts/component-update-common.ps1`；OMI 自有更新政策、build identity 與既有 `runtime-control.ps1` 仍由本元件維護。
@@ -65,6 +75,8 @@ Adapter 不負責：
 ## 公開工具與常用入口
 
 在本目錄執行 `.\.venv\Scripts\python.exe -B tool_inventory.py` 可取得當次 discovery 的完整清單。每列列出 method、route、模型／App 可見性、annotations、schema 來源及相容狀態。新 Workspace 使用 `omi_open_tw_workspace_v4`。
+
+交易工具的 23 個原名稱與路由保留。15 個管理動作開放模型與 App，另有兩個固定草稿修訂工具。完整修訂與六個送單／啟用動作維持 App-only。逐項權限與讀回方式見 [交易寫入契約](docs/PublicContract.md#trading-writes)。草稿修訂需要 Native 載入 `omi.draft-revisions.v1`。只重載 adapter 或 Backend 時，舊 Native 會被擋在派送前。單筆撤單不解除母計畫授權，仍可能續掛。
 
 - `omi_ask`：canonical `omi.decision.v4` read-only 入口。
 - `omi_read_refresh_status`：依正整數 `job_id` 讀取 redacted refresh operation/evidence 狀態與 cache-only resume template。

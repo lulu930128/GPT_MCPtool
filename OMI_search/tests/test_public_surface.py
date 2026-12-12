@@ -9,6 +9,19 @@ import server
 
 
 class PublicSurfaceTests(unittest.TestCase):
+    def test_watchlist_directory_schema_and_forwarding(self):
+        arguments = {"question": "美股自選群組有哪些？", "target": {"type": "us_watchlist", "market": "US"},
+                     "selection": {"include": ["watchlist.groups"], "required": ["watchlist.groups"],
+                                   "parameters": {"watchlist.groups": {"search": "ETF", "offset": 0}}},
+                     "realtime_policy": "cache_only", "refresh_if_missing": False}
+        with patch.object(server, "_api_request", side_effect=OSError):
+            ask = next(tool for tool in server._tools_for_client() if tool["name"] == "omi_ask")
+        Draft202012Validator(ask["inputSchema"]).validate(arguments)
+        forwarded = server._search_payload(arguments)
+        self.assertEqual(forwarded["selection"], arguments["selection"])
+        self.assertEqual(forwarded["target"], arguments["target"])
+        self.assertFalse(forwarded["allow_external_fetch"])
+
     def test_live_drift_uses_backend_schema_and_reports_actual_content_digest(self):
         ask = server._fallback_ask_source()
         changed = deepcopy(ask)
@@ -71,10 +84,10 @@ class PublicSurfaceTests(unittest.TestCase):
             for name, (method, suffix, _) in table.items():
                 row = rows[name]
                 with self.subTest(name=name):
-                    self.assertEqual((row["method"], row["route"]), (method, base + suffix))
-                    self.assertEqual("model" in row["visibility"], table is server.RESEARCH_ROUTES or method == "GET")
+                    self.assertEqual((row["method"], row["route"]), (method, suffix if suffix.startswith("/api/") else base + suffix))
+                    self.assertEqual("model" in row["visibility"], table is server.RESEARCH_ROUTES or method == "GET" or name in server.MODEL_CANDIDATE_WRITES)
                     self.assertEqual(row["annotations"]["readOnlyHint"], method == "GET")
-                    self.assertEqual(row["annotations"]["idempotentHint"], method == "GET")
+                    self.assertEqual(row["annotations"]["idempotentHint"], method == "GET" or name == "omi_update_fixed_research_roster")
                     if method == "GET":
                         self.assertFalse(row["annotations"]["destructiveHint"])
                     if method == "DELETE":
@@ -82,7 +95,7 @@ class PublicSurfaceTests(unittest.TestCase):
         for name in ("omi_cancel_desk_order", "omi_revise_order_protection", "omi_confirm_desk_staged"):
             self.assertTrue(rows[name]["annotations"]["destructiveHint"])
             self.assertTrue(rows[name]["annotations"]["openWorldHint"])
-            self.assertEqual(rows[name]["visibility"], ["app"])
+            self.assertEqual(rows[name]["visibility"], ["model", "app"] if name == "omi_cancel_desk_order" else ["app"])
         self.assertFalse(rows["omi.search"]["listed"])
         self.assertEqual(rows["omi_open_tw_workspace_v4"]["compatibility"], "current")
 

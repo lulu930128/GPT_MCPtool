@@ -49,7 +49,7 @@ test("3702 cash 1000 leads; zero records remain collapsed with their original cr
   assert.match(html, /融券餘額（待回補）/); assert.match(html, /不另加總/);
   assert.equal(groups.nonzero[0].rows.length + groups.zero[0].rows.length, 6);
   assert.equal((html.match(/class="workspace-readback-entry"/g) ?? []).length, 3);
-  assert.equal((html.match(/零值不代表已確認空手/g) ?? []).length, 3);
+  assert.equal((html.match(/此類回報不完整/g) ?? []).length, 3);
   assert.match(html, /2026-11-18T10:20:00\+08:00/);
   assert.match(html, /券商資料時間 未提供/);
   assert.doesNotMatch(html, /<details[^>]* open|已確認此類無持倉/);
@@ -88,5 +88,30 @@ test("mixed stock types never net/sum, malformed rows survive, partial empty and
   assert.match(empty, /庫存未知，不視為零/); assert.match(empty, /已確認此類無持倉/);
   assert.equal(inventoryPresentation({ cash: { items: [null, { symbol: null }] } }).unknown.length, 2);
   const missing = renderToStaticMarkup(createElement(InventoryCapsules, { inventory: { cash: { items: [{ symbol: "2330" }] } } }));
-  assert.match(missing, /餘額待確認/); assert.match(missing, /未提供 股/);
+  assert.match(missing, /餘額待確認/);
+  assert.match(missing, /<dt>今日餘額<\/dt><dd>股數待核<\/dd>/);
+  assert.match(missing, /可出清 股數待核<br\/>可下單 股數待核/);
+});
+
+test("credit raw units stay distinct from verified share amounts and capacity", () => {
+  const inventory = { short_selling: { quantity_unit: "UNVERIFIED", items: [{
+    symbol: "2303", reported_quantity: 1, reported_quantity_verified: true,
+    quantity_verified: false, reported_total_shares: null, lot_size: 1000,
+    closeable_shares: null, orderable_shares: null,
+  }] } };
+  const html = renderToStaticMarkup(createElement(InventoryCapsules, { inventory })).replace(/<!-- -->/g, "");
+  assert.match(html, /券商原值 1（單位待核）/);
+  assert.match(html, /股數待核/);
+  assert.doesNotMatch(html, /(?:1|1000|0|—) 股/);
+});
+
+test("an explicitly verified credit zero remains visible even while capacity and other rows are unknown", () => {
+  const inventory = { short_selling: { quality: "PARTIAL", complete: false, items: [
+    { symbol: "2303", reported_total_shares: 0, quantity_verified: true },
+    { symbol: "2330", reported_quantity: 0, quantity_verified: false },
+  ] } };
+  const html = renderToStaticMarkup(createElement(InventoryCapsules, { inventory })).replace(/<!-- -->/g, "");
+  assert.equal((html.match(/券商已確認 0 股/g) ?? []).length, 1);
+  assert.match(html, /股數待核/);
+  assert.match(html, /缺列的持倉狀態仍待確認/);
 });

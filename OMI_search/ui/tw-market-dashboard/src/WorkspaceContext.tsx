@@ -7,6 +7,7 @@ import type { CandidateBridge } from "./candidate-state";
 import type { UnknownRecord } from "./state";
 import { deskCall, deskError, definitiveRejection, intentStage, readStaged, stageRecord } from "./desk-contract";
 import { BrokerReadback, DeskOrders, DeskStatus, orderStatus } from "./DeskOrders";
+import { TradePlans } from "./TradePlans";
 
 const conditions = [["CASH", "現股"], ["CASH_SELLING", "現先賣"], ["MARGIN", "融資"], ["SHORT_SELLING", "融券"]] as const;
 type Condition = typeof conditions[number][0];
@@ -117,7 +118,7 @@ export function WorkspaceContext({ symbol, bridge, active = true, onNavigateToSt
   return <aside id="workspace-trade-area" className="workspace-context" aria-label="交易工作台">
     <header className="workspace-trade-heading"><div><h2>交易工作台</h2><span>{symbol || "尚未選股"}<StockName bridge={bridge} symbol={symbol ?? ""}/></span></div></header>
     {bridge && <DeskStatus bridge={bridge} active={active}/>}
-    <nav className="workspace-trade-tabs" aria-label="交易頁面">{[["trade", "新增委託"], ["research", "研究預選"], ["staged", "待送單"], ["orders", "券商委託"], ["fills", "成交"], ["inventory", "庫存"]].map(([key, name]) => <button type="button" key={key} aria-pressed={page === key} aria-controls={`workspace-broker-${key === "staged" ? "orders" : key}`} onClick={() => setPage(key)}>{name}</button>)}</nav>
+    <nav className="workspace-trade-tabs" aria-label="交易頁面">{[["trade", "新增委託"], ["research", "研究預選"], ["staged", "待送單"], ["orders", "券商委託"], ["fills", "成交"], ["inventory", "庫存"], ["plans", "交易計畫"]].map(([key, name]) => <button type="button" key={key} aria-pressed={page === key} aria-controls={`workspace-broker-${key === "staged" ? "orders" : key}`} onClick={() => setPage(key)}>{name}</button>)}</nav>
     <div id="workspace-broker-research" hidden={page !== "research"}>{bridge && <ResearchPanel bridge={bridge} active={active && page === "research"} onStaged={staged}/>}</div>
     <div id="workspace-broker-trade" hidden={page !== "trade"}>
       <div className="workspace-trade-mode" role="group" aria-label="委託模式"><button type="button" aria-pressed={mode === "manual"} aria-controls="workspace-manual-content" onClick={() => setMode("manual")}>一般</button><button type="button" aria-pressed={mode === "conditional"} aria-controls="workspace-candidate-content" onClick={() => setMode("conditional")}>條件交易</button></div>
@@ -131,5 +132,6 @@ export function WorkspaceContext({ symbol, bridge, active = true, onNavigateToSt
     <div id="workspace-broker-orders" hidden={page !== "orders" && page !== "staged"}>{page === "staged" && <button type="button" onClick={continueAdding}>繼續新增委託</button>}{bridge ? <DeskOrders bridge={bridge} active={active && (page === "orders" || page === "staged")} view={page === "orders" ? "orders" : "staged"} candidateId={candidateId} focusStageId={stagedTarget?.stageId} brokerTarget={brokerTarget} onNavigateBroker={navigateBroker} refreshKey={refreshKey}/> : <p>交易連線尚未提供，請重新開啟工作台。</p>}</div>
     <div id="workspace-broker-fills" hidden={page !== "fills"}>{bridge && <BrokerReadback bridge={bridge} active={active && page === "fills"} kind="fills"/>}</div>
     <div id="workspace-broker-inventory" hidden={page !== "inventory"}>{bridge && <BrokerReadback bridge={bridge} active={active && page === "inventory"} kind="inventory"/>}</div>
+    <div id="workspace-broker-plans" hidden={page !== "plans"}>{bridge && <TradePlans bridge={bridge} symbol={symbol} active={active && page === "plans"}/>}</div>
   </aside>;
 }
